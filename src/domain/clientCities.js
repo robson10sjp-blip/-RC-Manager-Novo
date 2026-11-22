@@ -1,9 +1,10 @@
 export const CLIENT_CITIES = [
   "Floresta do Araguaia – PA",
+  "Rio Maria – PA",
   "Xinguara – PA",
+  "Tucumã – PA",
   "Água Azul do Norte – PA",
   "Ourilândia do Norte – PA",
-  "Tucumã – PA",
 ];
 
 export function normalizeCityText(value) {

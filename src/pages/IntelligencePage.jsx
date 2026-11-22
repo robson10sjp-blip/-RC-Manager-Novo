@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { LuBot } from "react-icons/lu";
 import PageHeader from "../components/PageHeader.jsx";
 import FinancialValue from "../components/FinancialValue.jsx";
-import TripPeriodFilter from "../components/TripPeriodFilter.jsx";
 import useTripScope from "../hooks/useTripScope.js";
+import { useViewState } from "../hooks/useTripScope.js";
 import useClientTrips from "../hooks/useClientTrips.js";
 import { filterRecordsByTrip, getTripSelectionLabel } from "../domain/tripIdentity.js";
 import { calculateTripFinancialSummary } from "../domain/sales.js";
 import { buildCollectionsReport } from "../domain/secretaryCollections.js";
+import { getClientCityDisplay, getClientCityKey } from "../domain/clientCities.js";
+import { buildClientVisitSummary } from "../domain/clientRecords.js";
+import { getSalePendingAmount } from "../domain/financeReceivables.js";
 import PageSectionNav from "../components/PageSectionNav.jsx";
 import usePageSection from "../hooks/usePageSection.js";
 import { maskFinancialText, useFinancialPrivacy } from "../context/financialPrivacy.js";
@@ -41,6 +45,7 @@ import {
 import "./SecretaryPage.css";
 
 const quickSuggestions = [
+  { label: "Resumo da cidade", prompt: "Resumo da cidade", icon: "🏙️" },
   { label: "Resumo de hoje", prompt: "Resumo de hoje", icon: "☀️" },
   { label: "Quem devo cobrar?", prompt: "Quem devo cobrar?", icon: "💬" },
   { label: "Quanto recebi?", prompt: "Quanto recebi?", icon: "💸" },
@@ -143,6 +148,7 @@ function CollectionsCards({ collections }) {
 }
 
 export default function IntelligencePage() {
+  const navigate = useNavigate();
   const sections = usePageSection("summary");
   const { hidden: financialValuesHidden } = useFinancialPrivacy();
   const [clients, setClients] = useState([]);
@@ -175,7 +181,7 @@ export default function IntelligencePage() {
   const messageId = useRef(0);
   const messagesEndRef = useRef(null);
   const tripContext = useRef(null);
-  const { trips, loading: loadingTrips } = useClientTrips(auth.currentUser?.uid || "");
+  const { trips, visits, loading: loadingTrips } = useClientTrips(auth.currentUser?.uid || "");
   const monthlyGoal = 30000;
   const recognition = useSpeechRecognition({ onTranscript: setDraft });
   const synthesis = useSpeechSynthesis();
@@ -544,17 +550,74 @@ export default function IntelligencePage() {
     authStatus === "loading" ||
     (authStatus === "signed-in" && !dataReady);
   const tripScope = useTripScope("secretary", secretarySnapshot.tripOptions);
+  const [citySelection, setCitySelection] = useViewState("secretary:city", "all");
+  const cityOptions = useMemo(() => {
+    const options = new Map();
+    for (const client of clients) {
+      if (!client.city) continue;
+      const display = getClientCityDisplay(client.city);
+      if (display) options.set(getClientCityKey(display), display);
+    }
+    for (const sale of sales) {
+      const raw = sale.tripCity || clientMap.get(sale.clientId)?.city;
+      if (!raw) continue;
+      const display = getClientCityDisplay(raw);
+      if (display) options.set(getClientCityKey(display), display);
+    }
+    return [...options.entries()].sort((first, second) => first[1].localeCompare(second[1], "pt-BR"));
+  }, [clients, sales, clientMap]);
+  const cityLabel = citySelection === "all"
+    ? "Todas as cidades"
+    : cityOptions.find(([key]) => key === citySelection)?.[1] || "Cidade selecionada";
+
   const periodSales = useMemo(() => filterRecordsByTrip(sales, tripScope.selection, tripScope.filterOptions),
     [sales, tripScope.selection, tripScope.filterOptions]);
+  const scopedSales = useMemo(() => citySelection === "all"
+    ? periodSales
+    : periodSales.filter((sale) => {
+        const client = clientMap.get(sale.clientId);
+        return getClientCityKey(sale.tripCity || client?.city) === citySelection;
+      }), [periodSales, citySelection, clientMap]);
+  const scopedClients = useMemo(() => citySelection === "all"
+    ? clients
+    : clients.filter((client) => getClientCityKey(client.city) === citySelection),
+    [clients, citySelection]);
   const periodSummary = useMemo(() => calculateTripFinancialSummary(
-    periodSales,
-    filterRecordsByTrip(expenses, tripScope.selection, tripScope.filterOptions),
+    scopedSales,
+    citySelection === "all"
+      ? filterRecordsByTrip(expenses, tripScope.selection, tripScope.filterOptions)
+      : filterRecordsByTrip(expenses, tripScope.selection, tripScope.filterOptions),
     products,
     filterRecordsByTrip(payables, tripScope.selection, tripScope.filterOptions)
-  ), [periodSales, expenses, products, payables, tripScope.selection, tripScope.filterOptions]);
-  const periodCollections = useMemo(() => buildCollectionsReport({ clients, sales: periodSales }),
-    [clients, periodSales]);
+  ), [scopedSales, expenses, products, payables, tripScope.selection, tripScope.filterOptions, citySelection]);
+  const periodCollections = useMemo(() => buildCollectionsReport({ clients: scopedClients, sales: scopedSales }),
+    [scopedClients, scopedSales]);
   const dailyCollections = useMemo(() => buildCollectionsReport({ clients, sales }), [clients, sales]);
+  const selectedTrip = tripScope.selection !== "all"
+    ? secretarySnapshot.tripOptions.find((trip) => trip.id === tripScope.selection) ||
+      (typeof tripScope.selection === "object" ? tripScope.selection : null)
+    : "all";
+
+  useEffect(() => {
+    tripContext.current = selectedTrip;
+  }, [selectedTrip, citySelection]);
+
+  const scopedSecretarySnapshot = useMemo(
+    () => createSecretarySnapshot({
+      clients: scopedClients,
+      sales: scopedSales,
+      products,
+      expenses,
+      suppliers,
+      payables,
+      trips,
+      payments: Object.values(paymentsBySale)
+        .flat()
+        .filter((payment) => scopedSales.some((sale) => sale.id === payment.saleId)),
+      legacyPayments: [],
+    }),
+    [scopedClients, scopedSales, products, expenses, suppliers, payables, trips, paymentsBySale]
+  );
   const secretaryCanQuery =
     authStatus === "signed-in" && dataReady && !dataLoadFailed;
   const loading = !dataReady;
@@ -688,11 +751,129 @@ export default function IntelligencePage() {
   }
 
   async function sendMessage(text = draft) {
-    const question = text.trim();
+    let question = text.trim();
     if (!question || !secretaryCanQuery || isAsking) return;
 
     if (recognition.status !== "idle") recognition.stop();
     synthesis.stop();
+
+    const normalizedQuestion = question
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLocaleLowerCase("pt-BR");
+    let effectiveCitySelection = citySelection;
+    for (const [cityKey, cityName] of cityOptions) {
+      const cityNormalized = cityName
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLocaleLowerCase("pt-BR");
+      if (normalizedQuestion.includes(cityNormalized) ||
+        normalizedQuestion.includes(cityKey)) {
+        effectiveCitySelection = cityKey;
+        setCitySelection(cityKey);
+        break;
+      }
+    }
+
+    const tripMention = normalizedQuestion.match(/(\bprimeira\b|\b1(?:a|ª)?\b|\bsegunda\b|\b2(?:a|ª)?\b|\bterceira\b|\b3(?:a|ª)?\b|\bquarta\b|\b4(?:a|ª)?\b)\s*(?:viagem)?/);
+    const mentionedYear = Number(normalizedQuestion.match(/\b(20\d{2})\b/)?.[1] || 0);
+    let effectiveTripSelection = tripScope.selection;
+    if (tripMention) {
+      const number = /primeira|1(?:a|ª)?/.test(tripMention[1])
+        ? 1
+        : /segunda|2(?:a|ª)?/.test(tripMention[1])
+          ? 2
+          : /terceira|3(?:a|ª)?/.test(tripMention[1])
+            ? 3
+            : 4;
+      const candidates = secretarySnapshot.tripOptions.filter((trip) =>
+        trip.tripNumber === number && (!mentionedYear || trip.tripYear === mentionedYear));
+      if (candidates.length === 1) {
+        effectiveTripSelection = candidates[0].id;
+        tripScope.setSelection(candidates[0].id);
+      }
+    } else if (/\btodas?\s+(?:as?\s+)?viagens\b/.test(normalizedQuestion)) {
+      effectiveTripSelection = mentionedYear ? `year-${mentionedYear}` : "all";
+      tripScope.setSelection(effectiveTripSelection);
+    }
+
+    if (normalizedQuestion.includes("resumo da cidade")) {
+      const mentionedTripSales = effectiveTripSelection === "all"
+        ? sales
+        : filterRecordsByTrip(sales, effectiveTripSelection, secretarySnapshot.tripOptions);
+      const summarySales = effectiveCitySelection === "all"
+        ? mentionedTripSales
+        : mentionedTripSales.filter((sale) =>
+            getClientCityKey(sale.tripCity || clientMap.get(sale.clientId)?.city) === effectiveCitySelection);
+      const summaryClients = effectiveCitySelection === "all"
+        ? clients
+        : clients.filter((client) => getClientCityKey(client.city) === effectiveCitySelection);
+      const summary = calculateTripFinancialSummary(summarySales, [], products, []);
+      const report = buildCollectionsReport({ clients: summaryClients, sales: summarySales });
+      const pendingTotal = [
+        report.overdue,
+        report.today,
+        report.upcoming,
+        report.noDueDate,
+      ].reduce((total, group) => total + group.total, 0);
+      const overdue = report.overdue;
+      const today = report.today;
+      const upcoming = report.upcoming;
+      const combined = summarySales
+        .filter((sale) => getSalePendingAmount(sale) > 0 && sale.agreedPaymentDate)
+        .map((sale) => `${sale.clientName || clientMap.get(sale.clientId)?.name || "Cliente"}: ${sale.agreedPaymentDate}`)
+        .slice(0, 20);
+      let visitRows = [];
+      if (effectiveCitySelection !== "all" && effectiveTripSelection !== "all") {
+        const visitSummary = buildClientVisitSummary({
+          clients,
+          city: cityOptions.find(([key]) => key === effectiveCitySelection)?.[1] || "",
+          tripId: effectiveTripSelection,
+          visitRecords: visits,
+          sales: summarySales,
+          tripOptions: secretarySnapshot.tripOptions,
+        });
+        visitRows = visitSummary.rows
+          .filter((row) => row.status === "unvisited")
+          .map((row) => row.client.name || "Cliente");
+      }
+      const cityName = effectiveCitySelection === "all"
+        ? "Todas as cidades"
+        : cityOptions.find(([key]) => key === effectiveCitySelection)?.[1] || "Cidade selecionada";
+      const tripName = effectiveTripSelection === "all"
+        ? "Todas as viagens"
+        : getTripSelectionLabel(
+            secretarySnapshot.tripOptions.find((trip) => trip.id === effectiveTripSelection) ||
+              { id: effectiveTripSelection },
+            secretarySnapshot.tripOptions
+          );
+      const answer = [
+        `Cidade: ${cityName}`,
+        `Viagem: ${tripName}`,
+        `${summary.salesCount} venda(s) · vendido ${currencyFormat(summary.sold)} · recebido ${currencyFormat(summary.received)} · saldo pendente ${currencyFormat(pendingTotal)}`,
+        `Cobranças atrasadas: ${overdue.count} (${currencyFormat(overdue.total)})`,
+        `Vencendo hoje: ${today.count} (${currencyFormat(today.total)})`,
+        `Próximas cobranças: ${upcoming.count} (${currencyFormat(upcoming.total)})`,
+        `Datas combinadas: ${combined.length ? combined.join("; ") : "nenhuma registrada"}`,
+        `Clientes que faltam visitar: ${visitRows.length ? visitRows.join(", ") : "nenhum pendente nesta seleção"}`,
+      ].join("\n");
+      setDraft("");
+      setMessages((current) => [
+        ...current,
+        { id: `message-${++messageId.current}`, role: "user", text: question },
+        {
+          id: `message-${++messageId.current}`,
+          role: "assistant",
+          text: answer,
+          actions: [
+            { label: "Abrir cobranças", path: "/financeiro" },
+            { label: "Abrir vendas", path: "/vendas" },
+            { label: "Abrir clientes", path: "/clientes" },
+          ],
+        },
+      ]);
+      return;
+    }
 
     const adminContext = () => ({ products, trips, now: new Date(), readOnly: isFirestoreReadOnly() });
     const previousDraft = activeDraftId.current ? adminDrafts[activeDraftId.current] : null;
@@ -745,6 +926,9 @@ export default function IntelligencePage() {
 
     let reply;
     try {
+      if (effectiveCitySelection !== "all" || effectiveTripSelection !== "all") {
+        throw { fallback: true };
+      }
       const ai = await askSecretaryAi(question, history);
       reply = {
         text: ai.answer,
@@ -753,11 +937,37 @@ export default function IntelligencePage() {
       };
     } catch (error) {
       if (error?.fallback) {
+        let effectiveSnapshot = scopedSecretarySnapshot;
+        if (effectiveCitySelection !== citySelection || effectiveTripSelection !== tripScope.selection) {
+          const effectiveSales = effectiveTripSelection === "all"
+            ? sales
+            : filterRecordsByTrip(sales, effectiveTripSelection, secretarySnapshot.tripOptions);
+          const effectiveScopedSales = effectiveCitySelection === "all"
+            ? effectiveSales
+            : effectiveSales.filter((sale) =>
+                getClientCityKey(sale.tripCity || clientMap.get(sale.clientId)?.city) === effectiveCitySelection);
+          const effectiveScopedClients = effectiveCitySelection === "all"
+            ? clients
+            : clients.filter((client) => getClientCityKey(client.city) === effectiveCitySelection);
+          effectiveSnapshot = createSecretarySnapshot({
+            clients: effectiveScopedClients,
+            sales: effectiveScopedSales,
+            products,
+            expenses,
+            suppliers,
+            payables,
+            trips,
+          });
+        }
+        const effectiveTripContext = effectiveTripSelection === "all"
+          ? "all"
+          : secretarySnapshot.tripOptions.find((trip) => trip.id === effectiveTripSelection) ||
+            effectiveTripSelection;
         const response = answerSecretaryQueryWithContext(
           question,
-          secretarySnapshot,
+          effectiveSnapshot,
           intelligence,
-          tripContext.current
+          effectiveTripContext
         );
         tripContext.current = response.tripContext;
         reply = {
@@ -1140,6 +1350,35 @@ export default function IntelligencePage() {
         title="Secretária RC"
         description="Sua assistente de gestão para a rotina da RC Confecções."
       />
+      <div className="secretary-global-filters" aria-label="Filtros da Secretária RC">
+        <label>
+          Cidade
+          <select
+            value={citySelection}
+            onChange={(event) => setCitySelection(event.target.value)}
+            aria-label="Cidade"
+          >
+            <option value="all">Todas as cidades</option>
+            {cityOptions.map(([key, name]) => (
+              <option key={key} value={key}>{name}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Viagem com ano
+          <select
+            value={tripScope.selection}
+            onChange={(event) => tripScope.setSelection(event.target.value)}
+            aria-label="Viagem com ano"
+          >
+            <option value="all">Todas as viagens</option>
+            <option value="review">Viagens sem ano — revisar</option>
+            {tripScope.options.map((trip) => (
+              <option key={trip.id} value={trip.id}>{trip.name}</option>
+            ))}
+          </select>
+        </label>
+      </div>
       <PageSectionNav navigation={sections} label="Secretária RC" items={[
         { id: "summary", label: "Resumo do dia" },
         { id: "collections", label: "Cobranças" },
@@ -1150,7 +1389,7 @@ export default function IntelligencePage() {
       {authStatus === "signed-in" && !secretaryLoading && (
         <section className="secretary-trip-pending">
           <h2>Resumo por viagem</h2>
-          <TripPeriodFilter scope={tripScope} label="Resumo da Secretária RC" />
+          <p><strong>{cityLabel}</strong> · {tripScope.label}</p>
           <p>{periodSummary.salesCount} vendas · vendido <FinancialValue>{currencyFormat(periodSummary.sold)}</FinancialValue>
             {" "}· recebido <FinancialValue>{currencyFormat(periodSummary.received)}</FinancialValue>
             {" "}· pendente <FinancialValue>{currencyFormat(periodSummary.pending)}</FinancialValue></p>
@@ -1319,6 +1558,19 @@ export default function IntelligencePage() {
                     <p>{maskFinancialText(message.text, financialValuesHidden)}</p>
                     {message.collections && (
                       <CollectionsCards collections={message.collections} />
+                    )}
+                    {message.actions?.length > 0 && (
+                      <div className="secretary-summary-actions">
+                        {message.actions.map((action) => (
+                          <button
+                            key={action.path}
+                            type="button"
+                            onClick={() => navigate(action.path)}
+                          >
+                            {action.label}
+                          </button>
+                        ))}
+                      </div>
                     )}
                     {message.adminDraftId &&
                       adminDrafts[message.adminDraftId] &&
