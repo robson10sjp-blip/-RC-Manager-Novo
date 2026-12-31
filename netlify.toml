@@ -29,7 +29,7 @@ from = "/*"
 to = "/index.html"
 status = 200
 
-# Preview builds must never write to the live Firestore.
+# Sorteios habilitados apenas na compilação do site oficial; regras já revisadas.\n[context.production.environment]\nVITE_RC_RAFFLE_ENABLED = "true"\n\n# Preview builds must never write to the live Firestore.
 [context.deploy-preview]
 command = "npm run build -- --mode readonly"
 
