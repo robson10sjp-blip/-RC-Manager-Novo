@@ -933,3 +933,12 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+
+/* Cadastro por foto */
+.cl-photo-box { border: 1px solid var(--rc-line); background: #f8f9fc; border-radius: 14px; padding: 12px; display: grid; gap: 10px; }
+.cl-photo-box p { margin: 0; font-size: .9rem; }
+.cl-photo-preview { display: block; width: 100%; max-height: 240px; object-fit: contain; background: #fff; border-radius: 10px; }
+.cl-photo-warning { color: #87560a; }
+.cl-photo-success { color: #127445; font-weight: 700; }
+.cl-photo-fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
