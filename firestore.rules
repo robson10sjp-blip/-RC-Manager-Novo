@@ -484,6 +484,23 @@ service cloud.firestore {
         allow read, create, update, delete: if owner(uid);
       }
 
+      match /salesGoals/{goalId} {
+        allow read: if owner(uid);
+        allow create, update: if owner(uid)
+          && request.resource.data.keys().hasOnly(['value', 'tripYear', 'tripNumber', 'updatedAt'])
+          && nonNegativeNumber(request.resource.data.value)
+          && request.resource.data.value > 0
+          && request.resource.data.value <= 1000000000000
+          && request.resource.data.tripYear is int
+          && request.resource.data.tripYear >= 2000
+          && request.resource.data.tripYear <= 2100
+          && request.resource.data.tripNumber is int
+          && request.resource.data.tripNumber in [1, 2, 3, 4]
+          && goalId == 'trip-' + string(request.resource.data.tripYear) + '-' + string(request.resource.data.tripNumber)
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+
       match /trips/{tripId} {
         allow read: if owner(uid);
         allow create: if owner(uid)
