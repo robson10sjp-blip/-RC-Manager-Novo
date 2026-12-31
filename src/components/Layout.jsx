@@ -13,7 +13,9 @@ import {
   LuEye,
   LuEyeOff,
   LuReceipt,
+  LuGift,
 } from "react-icons/lu";
+import { raffleEnabled } from "../domain/raffle.js";
 import { auth } from "../firebase/config";
 import { isFirestoreReadOnly } from "../firebase/writePolicy";
 import { resolveAccess } from "../services/session";
@@ -25,6 +27,7 @@ const menuItems = [
   { path: "/clientes", icon: LuUsers, label: "Clientes" },
   { path: "/produtos", icon: LuPackage, label: "Produtos" },
   { path: "/vendas", icon: LuShoppingBag, label: "Vendas" },
+  ...(raffleEnabled ? [{ path: "/sorteios", icon: LuGift, label: "Sorteios" }] : []),
   { path: "/financeiro", icon: LuWallet, label: "Financeiro" },
   { path: "/despesas", icon: LuReceipt, label: "Despesas" },
   { path: "/fornecedores", icon: LuBuilding2, label: "Fornecedores" },

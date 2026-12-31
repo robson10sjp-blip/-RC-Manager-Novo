@@ -13,6 +13,9 @@ import IntelligencePage from "./pages/IntelligencePage";
 import SuppliersPage from "./pages/SuppliersPage";
 import ExpensesPage from "./pages/ExpensesPage.jsx";
 
+import RafflePage from "./pages/RafflePage.jsx";
+import { raffleEnabled } from "./domain/raffle.js";
+
 import Layout from "./components/Layout";
 import FinancialPrivacyProvider from "./context/FinancialPrivacyContext.jsx";
 import OfflineSalesProvider from "./context/OfflineSalesProvider.jsx";
@@ -117,6 +120,7 @@ function App() {
           <Route path="/clientes" element={<ClientsPage />} />
           <Route path="/produtos" element={<ProductsPage />} />
           <Route path="/vendas" element={<SalesPage />} />
+          {raffleEnabled && <Route path="/sorteios" element={<RafflePage />} />}
           <Route path="/estoque" element={<StockPage />} />
           <Route path="/financeiro" element={<FinancePage />} />
           <Route path="/despesas" element={<ExpensesPage />} />

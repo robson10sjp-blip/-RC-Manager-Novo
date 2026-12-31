@@ -4,6 +4,7 @@ import { calculateSaleAmounts, calculateStockDeltas, updateStockAfterSale } from
 import { getSaleTripEditFields } from "../domain/tripIdentity.js";
 import { itemPersonFields, salePeopleFields, validateSalePeople } from "../domain/salePeople.js";
 import { saleDateInput } from "../domain/saleTrip.js";
+import { raffleCity, raffleTicketForSale } from "../domain/raffle.js";
 import { getClientCityDisplay } from "../domain/clientCities.js";
 
 const firebaseApi = { doc, serverTimestamp, runTransaction };
@@ -86,7 +87,7 @@ export function prepareOfflineSale({ id, userId, form, client, products, now = n
   };
 }
 
-export async function commitOfflineSale({ db, entry, api = firebaseApi }) {
+export async function commitOfflineSale({ db, entry, api = firebaseApi, raffleEnabled = false }) {
   const reference = (collection, id) => api.doc(db, "users", entry.userId, collection, id);
   const saleReference = reference("sales", entry.id);
   return api.runTransaction(db, async (transaction) => {
@@ -95,6 +96,10 @@ export async function commitOfflineSale({ db, entry, api = firebaseApi }) {
 
     const client = await transaction.get(reference("clients", entry.sale.clientId));
     if (!client.exists()) throw new Error("A cliente desta venda não existe mais no Firebase.");
+    const city = raffleEnabled ? raffleCity(entry.sale.tripCity) : null;
+    const campaignReference = city && reference("raffleCities", city.key);
+    const campaignSnapshot = campaignReference ? await transaction.get(campaignReference) : null;
+    const ticket = raffleTicketForSale(entry, campaignSnapshot?.exists() ? campaignSnapshot.data() : null);
     const quantities = calculateStockDeltas([], entry.sale.items);
     const updates = [];
     for (const [id, quantity] of quantities) {
@@ -110,8 +115,12 @@ export async function commitOfflineSale({ db, entry, api = firebaseApi }) {
     for (const [productReference, quantity] of updates) {
       transaction.update(productReference, { quantity, updatedAt: api.serverTimestamp() });
     }
+    if (ticket) {
+      transaction.update(campaignReference, { nextNumber: ticket.raffleNumber + 1, lastSaleId: entry.id });
+    }
     transaction.set(saleReference, {
       ...entry.sale,
+      ...(ticket || {}),
       operationId: entry.id,
       saleDate: new Date(entry.sale.saleDate),
       dueDate: entry.sale.dueDate ? new Date(entry.sale.dueDate) : null,
@@ -151,3 +160,4 @@ export async function synchronizeOfflineSales({ userId, store, commit, onChange 
     await onChange();
   }
 }
+

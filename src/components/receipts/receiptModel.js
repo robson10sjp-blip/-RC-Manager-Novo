@@ -1,3 +1,4 @@
+import { formatRaffleNumber, RAFFLE_PRIZE } from "../../domain/raffle.js";
 import { getRecordTripId, getTripOptionLabel } from "../../domain/tripIdentity.js";
 import { buildPersonReceiptRows, saleItemLabel } from "../../domain/salePeople.js";
 
@@ -178,6 +179,9 @@ export function buildReceiptModel({
 
   return {
     clientName,
+    raffleNumber: formatRaffleNumber(sale.raffleNumber),
+    raffleCity: sale.raffleCity || "",
+    rafflePrize: RAFFLE_PRIZE,
     dueDateText: dueDate ? formatReceiptDate(dueDate) : "Não informada",
     paymentMethodText: getReceiptPaymentMethod(paymentMethod),
     tripLabel,
@@ -189,3 +193,4 @@ export function buildReceiptModel({
     pending,
   };
 }
+

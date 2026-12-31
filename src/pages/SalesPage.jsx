@@ -24,6 +24,7 @@ import {
   getTripOptionLabel, getTripSelectionLabel,
 } from "../domain/tripIdentity.js";
 import { getSaleDate, getSaleDateInput, getSaleTrip, saleDateInput } from "../domain/saleTrip.js";
+import { formatRaffleNumber } from "../domain/raffle.js";
 import { getClientCityDisplay, getClientCityKey } from "../domain/clientCities.js";
 import { buildSaleTripAudit, getSalesSummary, groupSalesByTrip, selectSaleRows } from "../domain/saleTripReport.js";
 import {
@@ -1943,6 +1944,7 @@ export default function SalesPage() {
                     ))}
                   </ul>}
 
+                  {formatRaffleNumber(currentSale.raffleNumber) && <p><strong>Número da sorte: {formatRaffleNumber(currentSale.raffleNumber)}</strong> · {currentSale.raffleCity}</p>}
                   <dl className="sl-values">
                     <div><dt>Total</dt><dd><FinancialValue>{formatSaleAmount(currentSale.total)}</FinancialValue></dd></div>
                     <div><dt>Recebido</dt><dd className="sl-green"><FinancialValue>{formatSaleAmount(currentSale.amountPaid)}</FinancialValue></dd></div>

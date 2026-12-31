@@ -7,6 +7,7 @@ import { offlineSaleStore } from "../services/offlineSaleStore.js";
 import {
   commitOfflineSale, prepareOfflineSale, subtractPendingStock, synchronizeOfflineSales,
 } from "../services/offlineSales.js";
+import { raffleEnabled } from "../domain/raffle.js";
 import { OfflineSalesContext } from "./offlineSales.js";
 
 export default function OfflineSalesProvider({ children }) {
@@ -43,7 +44,7 @@ export default function OfflineSalesProvider({ children }) {
       await synchronizeOfflineSales({
         userId: uid,
         store: offlineSaleStore,
-        commit: (entry) => commitOfflineSale({ db, entry }),
+        commit: (entry) => commitOfflineSale({ db, entry, raffleEnabled }),
         onChange: () => refresh(uid),
         isActive: () => navigator.onLine && auth.currentUser?.uid === uid,
       });
@@ -175,3 +176,4 @@ export default function OfflineSalesProvider({ children }) {
     </OfflineSalesContext.Provider>
   );
 }
+
