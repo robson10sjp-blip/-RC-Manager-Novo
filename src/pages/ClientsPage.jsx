@@ -92,7 +92,7 @@ import useClientTrips from "../hooks/useClientTrips.js";
 import { getSaleDate } from "../domain/saleTrip.js";
 import { buildTripOptions, filterRecordsByTrip, getRecordTripId, getTripOptionLabel } from "../domain/tripIdentity.js";
 import { findClientTripVisit } from "../domain/clientRecords.js";
-import { photoFieldsToForm, findPhotoDuplicates } from "../domain/clientPhoto.js";
+import { photoFieldsToForm, findClientMatches, duplicateDecisionKey } from "../domain/clientPhoto.js";
 import { prepareClientPhoto, readClientPhoto } from "../services/clientPhoto.js";
 import "./ClientsPremium.css";
 
@@ -149,6 +149,9 @@ export default function ClientsPage() {
   const [selectedReceiptSale, setSelectedReceiptSale] = useState(null);
   const navigate = useNavigate();
   const [loadingClients, setLoadingClients] = useState(true);
+  const [clientListAvailable, setClientListAvailable] = useState(false);
+  const [clientsFromCache, setClientsFromCache] = useState(true);
+  const [duplicateDecision, setDuplicateDecision] = useState("");
   const [saving, setSaving] = useState(false);
   const [photoMode, setPhotoMode] = useState(false);
   const [photoReading, setPhotoReading] = useState(false);
@@ -178,6 +181,9 @@ export default function ClientsPage() {
       }
 
       setClients([]);
+      setClientListAvailable(false);
+      setClientsFromCache(true);
+      setDuplicateDecision("");
       setSales([]);
       setUserId(user?.uid || "");
       setPregoClientIds(new Set());
@@ -208,6 +214,7 @@ export default function ClientsPage() {
 
       unsubscribeClients = onSnapshot(
         clientsReference,
+        { includeMetadataChanges: true },
         (snapshot) => {
           const clientsList = snapshot.docs.map((document) => ({
             id: document.id,
@@ -222,10 +229,13 @@ export default function ClientsPage() {
           );
 
           setClients(clientsList);
+          setClientListAvailable(true);
+          setClientsFromCache(snapshot.metadata.fromCache);
           setLoadingClients(false);
         },
         (error) => {
           console.error("Erro ao carregar clientes:", error);
+          setClientListAvailable(false);
           alert(`Erro ao carregar clientes: ${error.message}`);
           setLoadingClients(false);
         }
@@ -820,6 +830,7 @@ export default function ClientsPage() {
   }
 
   function resetPhoto() {
+    setDuplicateDecision("");
     photoRequest.current?.abort();
     photoRequest.current = null;
     setPhotoMode(false);
@@ -1127,10 +1138,13 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
       return;
     }
 
-    if (photoMode && !editingId) {
-      if (loadingClients) { alert("Aguarde a lista de clientes carregar para conferir duplicados."); return; }
-      const duplicates = findPhotoDuplicates(form, clients);
-      if (duplicates.length && !window.confirm("Possível cadastro duplicado: " + duplicates.map(client => client.name).slice(0, 5).join(", ") + ". Deseja cadastrar outro cliente mesmo assim?")) return;
+    if (!editingId) {
+      if (!clientListAvailable || loadingClients || (photoMode && clientsFromCache)) { alert("Aguarde a sincronização dos clientes para conferir duplicados."); return; }
+      const matches = findClientMatches(form, clients);
+      if (matches.some(match => match.sameCpf)) { alert("Este CPF já está cadastrado. Abra a ficha existente."); return; }
+      if (matches.length && duplicateDecision !== duplicateDecisionKey(form, matches)) {
+        alert("Confira os clientes encontrados antes de salvar."); return;
+      }
     }
     saveClientLock.current = true;
     try {
@@ -1177,10 +1191,13 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
           "clients"
         );
 
-        await addDoc(clientsReference, {
+        const createdClient = await addDoc(clientsReference, {
           ...clientData,
           createdAt: serverTimestamp(),
         });
+        // Garante que a próxima foto compare inclusive com o cadastro que acabou de ser salvo.
+        setClients(current => current.some(client => client.id === createdClient.id) ? current : [...current, { id: createdClient.id, ...clientData }].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "pt-BR")));
+        setDuplicateDecision("");
 
         if (photoMode) {
           setPhotoSaved(clientData.name);
@@ -1318,6 +1335,13 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
       .join("");
   }
 
+  const duplicateMatches = useMemo(() => showForm && !editingId && !photoReading ? findClientMatches(form, clients) : [], [showForm, editingId, photoReading, form, clients]);
+  const currentDuplicateKey = duplicateDecisionKey(form, duplicateMatches);
+  const duplicateCpf = duplicateMatches.some(match => match.sameCpf);
+  const duplicateConfirmed = !duplicateCpf && duplicateDecision === currentDuplicateKey;
+  const waitingForClientCheck = !editingId && (loadingClients || !clientListAvailable || (photoMode && clientsFromCache));
+  const duplicateBlocked = !editingId && (duplicateCpf || (duplicateMatches.length > 0 && !duplicateConfirmed));
+
   const formFields = (
     <form onSubmit={handleSubmit} className="cl-form">
       <div className="cl-form-head">
@@ -1327,12 +1351,54 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
         </button>
       </div>
 
+      {!editingId && !photoReading && waitingForClientCheck && (
+        <p className="cl-duplicate-wait" role="status">
+          {loadingClients || (photoMode && clientsFromCache) ? "Aguardando sincronização da lista para evitar cadastros repetidos…" : "Não foi possível conferir a lista de clientes. Verifique a conexão antes de cadastrar."}
+        </p>
+      )}
+      {!editingId && !waitingForClientCheck && clientsFromCache && (
+        <p className="cl-duplicate-wait" role="status">Conferência com a lista salva neste aparelho. Outros aparelhos podem ainda não ter sincronizado.</p>
+      )}
+      {duplicateMatches.length > 0 && (
+        <section className="cl-duplicates" aria-label="Conferência de cadastro repetido" role="status">
+          <div className="cl-duplicate-heading"><LuTriangleAlert aria-hidden="true" /><div>
+            <h3>{duplicateCpf ? "CPF já cadastrado" : duplicateMatches.some(match => match.sameName) ? "Nome já cadastrado" : "Possível cliente já cadastrado"}</h3>
+            <p>{duplicateCpf ? "Não é possível repetir o mesmo CPF. Abra o cadastro existente." : "Compare os dados. Se for a mesma pessoa, não precisa cadastrar novamente."}</p>
+          </div></div>
+          <div className="cl-duplicate-list">
+          {duplicateMatches.map(({ client, reasons }) => (
+            <article key={client.id} className="cl-duplicate-match">
+              <div>
+                <strong>{client.name || "Cliente sem nome"}</strong>
+                <span>{[getClientCityDisplay(client.city), client.district, [client.street, client.number].filter(Boolean).join(", ")].filter(Boolean).join(" · ") || "Endereço não informado"}</span>
+                {client.phone && <span>{displayPhone(client.phone)}</span>}
+                <small>{reasons.join(" · ")}</small>
+              </div>
+              <button type="button" className="cl-btn cl-btn-soft" disabled={saving} onClick={() => handleEdit(client)}>Abrir ficha</button>
+            </article>
+          ))}
+          </div>
+          <div className="cl-duplicate-actions">
+            <button type="button" className="cl-btn cl-btn-primary" disabled={saving} onClick={photoMode ? chooseClientPhoto : clearForm}>
+              {photoMode ? "Já cadastrado — próxima foto" : "Já cadastrado — não repetir"}
+            </button>
+            {!duplicateCpf && (
+              <button type="button" className="cl-btn cl-btn-ghost" disabled={saving || duplicateConfirmed || waitingForClientCheck} onClick={() => setDuplicateDecision(currentDuplicateKey)}>
+                {duplicateConfirmed ? "Outra pessoa confirmada ✓" : "É outra pessoa"}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+      {photoMode && !editingId && !photoReading && !waitingForClientCheck && form.name.trim() && duplicateMatches.length === 0 && (
+        <p className="cl-photo-success" role="status">✓ Nenhum cadastro semelhante encontrado. Confira os dados e salve.</p>
+      )}
       {photoMode && (
         <div className="cl-photo-box">
           {photoSaved && <p role="status" className="cl-photo-success">✓ {photoSaved} cadastrado e salvo na nuvem.</p>}
           {photoPreview && <img src={photoPreview} alt="Foto da ficha para conferência" className="cl-photo-preview" />}
           {photoReading ? <p role="status">Lendo a ficha… aguarde.</p> : <>
-            {!photoSaved && !photoError && <p>Confira os dados da ficha e toque em Salvar cliente.</p>}
+            {!photoSaved && !photoError && !duplicateMatches.length && <p>Confira os dados da ficha e toque em Salvar cliente.</p>}
             {photoWarnings.length > 0 && <p className="cl-photo-warning" role="status">{photoWarnings.join(" ")}</p>}
             {photoError && <p className="cl-photo-warning" role="alert">{photoError}</p>}
             <button type="button" className="cl-btn cl-btn-soft" onClick={chooseClientPhoto} disabled={saving}><LuCamera aria-hidden="true" /> {photoSaved ? "Fotografar próximo cliente" : "Tirar outra foto"}</button>
@@ -1496,7 +1562,7 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
       </fieldset>
       <button
         type="submit"
-        disabled={saving || photoReading || (photoMode && isFirestoreReadOnly())}
+        disabled={saving || photoReading || isFirestoreReadOnly() || waitingForClientCheck || duplicateBlocked}
         className="cl-btn cl-btn-primary cl-submit"
       >
         {saving

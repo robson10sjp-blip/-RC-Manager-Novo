@@ -1,7 +1,7 @@
 import { getCanonicalClientCity, getClientCityKey, normalizeSearchText } from "./clientCities.js";
 import { displayCpf, displayPhone, normalizePersonName } from "./clientFields.js";
 const str = (value) => typeof value === "string" ? value.trim() : "";
-const digits = (value) => str(value).replace(/\D/g, "");
+const digits = (value) => String(value ?? "").replace(/\D/g, "");
 export function photoFieldsToForm(fields = {}) {
   const city = getCanonicalClientCity(fields.city);
   const phone = str(fields.phone);
@@ -14,7 +14,50 @@ export function photoFieldsToForm(fields = {}) {
   if (cpf && digits(cpf).length !== 11) warnings.push("Confira o CPF.");
   return { form: { name: normalizePersonName(fields.name), nickname: normalizePersonName(fields.nickname), city, street: str(fields.street), number: str(fields.number), district: str(fields.district), phone: displayPhone(phone), cpf: displayCpf(cpf), notes, totalDebt: "" }, warnings };
 }
+// Compara o cadastro já carregado do Firebase, sem enviar sua lista à IA.
+function phoneDigits(value) {
+  const number = digits(value);
+  return (number.length === 12 || number.length === 13) && number.startsWith("55") ? number.slice(2) : number;
+}
+function almostSameName(first, second) {
+  if (Math.min(first.length, second.length) < 11 || !first.includes(" ") || !second.includes(" ") || Math.abs(first.length - second.length) > 1) return false;
+  // Uma troca, inserção ou exclusão: suficiente para um erro comum na leitura da ficha.
+  if (first.length === second.length) {
+    let differences = 0;
+    for (let index = 0; index < first.length; index++) if (first[index] !== second[index] && ++differences > 1) return false;
+    return differences === 1;
+  }
+  const [shorter, longer] = first.length < second.length ? [first, second] : [second, first];
+  let index = 0;
+  while (index < shorter.length && shorter[index] === longer[index]) index += 1;
+  return shorter.slice(index) === longer.slice(index + 1);
+}
+export function findClientMatches(form, clients) {
+  const cpf = digits(form.cpf), phone = phoneDigits(form.phone), name = normalizeSearchText(form.name), city = getClientCityKey(form.city);
+  return clients.map(client => {
+    const oldCpf = digits(client.cpf), oldPhone = phoneDigits(client.phone), oldName = normalizeSearchText(client.name);
+    const sameCity = Boolean(city) && city === getClientCityKey(client.city);
+    const sameCpf = cpf.length === 11 && oldCpf === cpf;
+    const samePhone = phone.length >= 10 && oldPhone === phone;
+    const partialPhone = !samePhone && Math.min(phone.length, oldPhone.length) >= 8 && Math.min(phone.length, oldPhone.length) <= 9 &&
+      Math.max(phone.length, oldPhone.length) <= 11 && (phone.endsWith(oldPhone) || oldPhone.endsWith(phone));
+    const sameName = Boolean(name) && name === oldName;
+    const similarName = !sameName && sameCity && almostSameName(name, oldName);
+    const reasons = [
+      sameCpf && "CPF idêntico",
+      samePhone && "Telefone idêntico",
+      partialPhone && "Telefone coincide sem DDD",
+      sameName && (sameCity ? "Mesmo nome e cidade" : "Mesmo nome"),
+      similarName && "Nome muito parecido na mesma cidade",
+    ].filter(Boolean);
+    const score = (sameCpf ? 100 : 0) + (samePhone ? 65 : 0) + (partialPhone ? 30 : 0) +
+      (sameName ? (sameCity ? 55 : 40) : 0) + (similarName ? 15 : 0);
+    return { client, reasons, score, sameCpf, sameName };
+  }).filter(match => match.score > 0).sort((a, b) => b.score - a.score || String(a.client.name).localeCompare(String(b.client.name), "pt-BR"));
+}
 export function findPhotoDuplicates(form, clients) {
-  const cpf = digits(form.cpf), phone = digits(form.phone), name = normalizeSearchText(form.name), city = getClientCityKey(form.city);
-  return clients.filter(client => (cpf.length === 11 && digits(client.cpf) === cpf) || (phone.length >= 10 && digits(client.phone) === phone) || (name && city && normalizeSearchText(client.name) === name && getClientCityKey(client.city) === city));
+  return findClientMatches(form, clients).map(match => match.client);
+}
+export function duplicateDecisionKey(form, matches) {
+  return JSON.stringify([normalizeSearchText(form.name), getClientCityKey(form.city), phoneDigits(form.phone), digits(form.cpf), matches.map(match => [match.client.id, match.reasons])]);
 }
