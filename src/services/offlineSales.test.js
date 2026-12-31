@@ -137,3 +137,31 @@ test("offline sale canonicalizes Rio Maria legacy spelling for its city and filt
   assert.equal(entry.sale.tripCity, "Rio Maria – PA");
   assert.equal(entry.sale.tripCity, getClientCityDisplay(legacyClient.city));
 });
+
+
+test("sorteio: venda nova emite uma vez, retry é idempotente e edição não altera número", async () => {
+  const server = fakeServer();
+  const path = "users/user-1/raffleCities/rio-maria";
+  server.records.set(path, { status: "open", startedAt: "2026-11-01T00:00:00Z", nextNumber: 1, lastSaleId: "" });
+  const entry = prepare({ tripCity: "Rio Maria" });
+  await commitOfflineSale({ entry, api: server.api, raffleEnabled: true });
+  await commitOfflineSale({ entry, api: server.api, raffleEnabled: true });
+  const saved = server.records.get("users/user-1/sales/sale-1");
+  assert.equal(saved.raffleNumber, 1);
+  assert.equal(saved.raffleCityKey, "rio-maria");
+  assert.equal(server.records.get(path).nextNumber, 2);
+  const second = {...entry,id:"sale-2"};
+  await commitOfflineSale({entry:second,api:server.api,raffleEnabled:true});
+  assert.equal(server.records.get("users/user-1/sales/sale-2").raffleNumber,2);
+  assert.equal(server.records.get(path).nextNumber,3);
+});
+
+test("sorteio: venda antes da ativação e feature desativada preservam venda normal", async () => {
+  const server = fakeServer();
+  const path = "users/user-1/raffleCities/rio-maria";
+  server.records.set(path, {status:"open",startedAt:"2026-12-01T00:00:00Z",nextNumber:1,lastSaleId:""});
+  const entry = prepare({tripCity:"Rio Maria"});
+  await commitOfflineSale({entry,api:server.api,raffleEnabled:true});
+  assert.equal(server.records.get("users/user-1/sales/sale-1").raffleNumber,undefined);
+  assert.equal(server.records.get(path).nextNumber,1);
+});

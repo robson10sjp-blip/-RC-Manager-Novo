@@ -8,13 +8,13 @@ const NEXT_PAGE_ROWS = 22;
 const LAST_PAGE_ROWS = 11;
 
 // Divide os produtos em páginas A5; o fechamento (totais e assinatura) vai sempre na última.
-function paginateRows(rows) {
-  if (rows.length <= SINGLE_PAGE_ROWS) {
+function paginateRows(rows, hasRaffle = false) {
+  if (rows.length <= SINGLE_PAGE_ROWS - (hasRaffle ? 2 : 0)) {
     return [{ rows, closing: true }];
   }
 
   const rest = [...rows];
-  const pages = [{ rows: rest.splice(0, FIRST_PAGE_ROWS), closing: false }];
+  const pages = [{ rows: rest.splice(0, FIRST_PAGE_ROWS - (hasRaffle ? 2 : 0)), closing: false }];
 
   while (rest.length > LAST_PAGE_ROWS) {
     pages.push({ rows: rest.splice(0, NEXT_PAGE_ROWS), closing: false });
@@ -36,6 +36,9 @@ const ReceiptTemplate = forwardRef(function ReceiptTemplate(
 ) {
   const {
     clientName,
+    raffleNumber,
+    raffleCity,
+    rafflePrize,
     dueDateText,
     paymentMethodText,
     tripLabel,
@@ -46,7 +49,7 @@ const ReceiptTemplate = forwardRef(function ReceiptTemplate(
     received,
     pending,
   } = buildReceiptModel({ sale, tripOptions, receiptNumber });
-  const pages = layout === 'continuous' ? [{ rows, closing: true }] : paginateRows(rows);
+  const pages = layout === 'continuous' ? [{ rows, closing: true }] : paginateRows(rows, Boolean(raffleNumber));
 
   return (
     <div className="rcp-wrapper">
@@ -84,6 +87,12 @@ const ReceiptTemplate = forwardRef(function ReceiptTemplate(
                   </header>
 
                   <div className="rcp-info">
+                    {raffleNumber && (
+                      <div className="rcp-info-cell rcp-info-wide" style={{background:"#fff6dd",padding:8,borderRadius:6}}>
+                        <span>Sorteio {raffleCity} · Prêmio {formatReceiptCurrency(rafflePrize)}</span>
+                        <strong>Número da sorte: {raffleNumber}</strong>
+                      </div>
+                    )}
                     <div className="rcp-info-cell rcp-info-wide">
                       <span>Cliente</span>
                       <strong>{clientName}</strong>
@@ -206,3 +215,4 @@ const ReceiptTemplate = forwardRef(function ReceiptTemplate(
 });
 
 export default ReceiptTemplate;
+

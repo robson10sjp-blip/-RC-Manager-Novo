@@ -1261,3 +1261,43 @@ test("visit action can reuse a proven historical document without creating a dup
   assert.equal(saved.status, "unvisited");
   assert.equal((await getDocs(collection(db, "users", USER_A, "clientVisits"))).size, visits.length);
 });
+
+
+test("raffle: atomic issuance, retry, city separation, immutable ticket and locked winner", async () => {
+  const db = testEnv.authenticatedContext(USER_A).firestore();
+  const foreign = testEnv.authenticatedContext(USER_B).firestore();
+  const campaign = doc(db, "users", USER_A, "raffleCities", "rio-maria");
+  const otherCity = doc(db, "users", USER_A, "raffleCities", "xinguara");
+  const open = {status:"open",startedAt:serverTimestamp(),nextNumber:1,lastSaleId:""};
+  await assertSucceeds(setDoc(campaign,open));
+  await assertSucceeds(setDoc(otherCity,open));
+  await assertFails(getDoc(doc(foreign,"users",USER_A,"raffleCities","rio-maria")));
+  await assertFails(updateDoc(campaign,{nextNumber:2,lastSaleId:"inventada"}));
+  const entry = prepareOfflineSale({
+    id:"raffle-new",userId:USER_A,
+    client:{id:"client-1",name:"Cliente A",city:"Rio Maria – PA"},
+    products:[{id:"product-1",name:"Produto A",quantity:5}],
+    now:new Date((await getDoc(campaign)).data().startedAt.toMillis()+1000),
+    form:{clientId:"client-1",saleDate:"2026-12-31",dueDate:"2027-03-31",tripCity:"Rio Maria",paymentMethod:"prazo",amountPaid:0,items:[{productId:"product-1",quantity:1,price:20}]},
+  });
+  const saleRef = doc(db,"users",USER_A,"sales",entry.id);
+  await assertSucceeds(commitOfflineSale({db,entry,raffleEnabled:true}));
+  await assertSucceeds(commitOfflineSale({db,entry,raffleEnabled:true}));
+  const sale = (await getDoc(saleRef)).data();
+  assert.equal(sale.raffleNumber,1);
+  assert.equal(sale.raffleCityKey,"rio-maria");
+  assert.equal((await getDoc(campaign)).data().nextNumber,2);
+  assert.equal((await getDoc(otherCity)).data().nextNumber,1);
+  await assertFails(updateDoc(saleRef,{raffleNumber:2}));
+  await assertFails(updateDoc(doc(db,"users",USER_A,"sales","sale-open"),{raffleNumber:5,raffleCityKey:"rio-maria",raffleCity:"Rio Maria – PA"}));
+  await assertFails(setDoc(doc(db,"users",USER_A,"sales","raffle-duplicate"),sale));
+  await assertSucceeds(updateDoc(campaign,{status:"closed",closedAt:serverTimestamp()}));
+  await assertFails(deleteDoc(saleRef));
+  const winner = {saleId:entry.id,number:1,clientName:"Cliente A"};
+  await assertSucceeds(updateDoc(campaign,{winner,candidateCount:1,drawnAt:serverTimestamp()}));
+  await assertFails(updateDoc(campaign,{winner:{...winner,number:2},candidateCount:1,drawnAt:serverTimestamp()}));
+  await assertFails(updateDoc(campaign,{status:"open"}));
+  const after = {...entry,id:"raffle-after"};
+  await assertSucceeds(commitOfflineSale({db,entry:after,raffleEnabled:true}));
+  assert.equal((await getDoc(doc(db,"users",USER_A,"sales",after.id))).data().raffleNumber,undefined);
+});

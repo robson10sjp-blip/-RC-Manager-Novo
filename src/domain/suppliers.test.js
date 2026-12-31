@@ -64,7 +64,7 @@ test("builds merchandise payable installments with exact totals and no duplicate
   );
 });
 
-test("allows cash purchases and rejects invalid supplier purchase data", () => {
+test("allows cash purchases and rejects invalid supplier purchase data", async (t) => {
   const purchase = buildSupplierPayable({
     supplier: { id: "supplier-1", name: "Fornecedor" },
     description: "Compra à vista",
@@ -75,7 +75,7 @@ test("allows cash purchases and rejects invalid supplier purchase data", () => {
     now: new Date(2026, 9, 18, 12),
   });
 
-  test("links an advance merchandise purchase to the explicitly selected trip and year", () => {
+  await t.test("links an advance merchandise purchase to the explicitly selected trip and year", () => {
     const firstTrip = { id: "trip-1-2027", name: "1ª viagem/2027" };
     const purchase = buildSupplierPayable({
       supplier: { id: "supplier-1", name: "Fornecedor" },
@@ -103,7 +103,7 @@ test("allows cash purchases and rejects invalid supplier purchase data", () => {
     assert.equal(purchase.paidAmount, 0);
   });
 
-  test("records several issued checks in a supplier purchase without counting them as cash paid", () => {
+  await t.test("records several issued checks in a supplier purchase without counting them as cash paid", () => {
     const purchase = buildSupplierPayable({
       supplier: { id: "supplier-1", name: "Fornecedor" },
       description: "Compra com cheques",

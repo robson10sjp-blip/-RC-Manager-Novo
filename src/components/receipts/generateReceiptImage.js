@@ -189,6 +189,8 @@ function getInfoLayout(context, model) {
   cursorY += 53;
   const tripRowY = model.tripLabel ? cursorY : null;
   if (model.tripLabel) cursorY += 49;
+  const raffleRowY = model.raffleNumber ? cursorY : null;
+  if (model.raffleNumber) cursorY += 62;
   const statusRowY = cursorY;
   cursorY += 48;
 
@@ -201,6 +203,7 @@ function getInfoLayout(context, model) {
     secondRowY,
     tripRowY,
     statusRowY,
+    raffleRowY,
     height: cursorY + 10,
   };
 }
@@ -240,6 +243,13 @@ function drawInfoCard(context, model, top, layout) {
     context.fillText(model.tripLabel, left, top + layout.tripRowY + 28);
   }
 
+  if (layout.raffleRowY !== null) {
+    drawLabel(context, "Sorteio " + model.raffleCity + " · Prêmio " + formatReceiptCurrency(model.rafflePrize), left, top + layout.raffleRowY);
+    setFont(context, 27, 700);
+    context.fillStyle = COLORS.navy;
+    context.textAlign = "left";
+    context.fillText("Número da sorte: " + model.raffleNumber, left, top + layout.raffleRowY + 31);
+  }
   drawLabel(context, "Situação", left, top + layout.statusRowY);
   setFont(context, 18, 700);
   const statusWidth = context.measureText(model.status).width + 34;
@@ -640,3 +650,4 @@ export async function buildReceiptImageFile({
     }
   }
 }
+

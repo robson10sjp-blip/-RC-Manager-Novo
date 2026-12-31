@@ -254,6 +254,68 @@ service cloud.firestore {
         && giftMovementMatches(uid, data.giftId, gift, movementId, returning);
     }
 
+    function raffleCityKey(key) {
+      return key in ['floresta-do-araguaia', 'rio-maria', 'xinguara', 'tucuma',
+        'agua-azul-do-norte', 'ourilandia-do-norte'];
+    }
+
+    function raffleCityLabel(key, label) {
+      return (key == 'floresta-do-araguaia' && label == 'Floresta do Araguaia – PA')
+        || (key == 'rio-maria' && label == 'Rio Maria – PA')
+        || (key == 'xinguara' && label == 'Xinguara – PA')
+        || (key == 'tucuma' && label == 'Tucumã – PA')
+        || (key == 'agua-azul-do-norte' && label == 'Água Azul do Norte – PA')
+        || (key == 'ourilandia-do-norte' && label == 'Ourilândia do Norte – PA');
+    }
+
+    function rafflePath(uid, key) {
+      return /databases/$(database)/documents/users/$(uid)/raffleCities/$(key);
+    }
+
+    function validSaleRaffle(uid, saleId, data) {
+      let key = data.get('raffleCityKey', '');
+      return (!data.keys().hasAny(['raffleCityKey', 'raffleCity', 'raffleNumber']))
+        || (raffleCityKey(key)
+          && raffleCityLabel(key, data.raffleCity) && data.raffleCity == data.tripCity
+          && data.raffleNumber is int && data.raffleNumber >= 1 && data.raffleNumber <= 999999
+          && data.createdAt is timestamp
+          && get(rafflePath(uid, key)).data.status == 'open'
+          && data.createdAt >= get(rafflePath(uid, key)).data.startedAt
+          && data.raffleNumber == get(rafflePath(uid, key)).data.nextNumber
+          && getAfter(rafflePath(uid, key)).data.nextNumber == data.raffleNumber + 1
+          && getAfter(rafflePath(uid, key)).data.lastSaleId == saleId);
+    }
+
+    function advanceRaffle(uid, key) {
+      let saleId = request.resource.data.get('lastSaleId', '');
+      let safeId = saleId == '' ? '_none_' : saleId;
+      let salePath = /databases/$(database)/documents/users/$(uid)/sales/$(safeId);
+      return resource.data.status == 'open'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nextNumber', 'lastSaleId'])
+        && request.resource.data.nextNumber == resource.data.nextNumber + 1
+        && request.resource.data.nextNumber <= 1000000
+        && saleId is string && saleId.size() > 0
+        && !exists(salePath) && existsAfter(salePath)
+        && getAfter(salePath).data.raffleCityKey == key
+        && getAfter(salePath).data.raffleNumber == resource.data.nextNumber;
+    }
+
+    function recordRaffleWinner(uid, key) {
+      let winner = request.resource.data.get('winner', {});
+      let saleId = winner.get('saleId', '_none_');
+      let salePath = /databases/$(database)/documents/users/$(uid)/sales/$(saleId);
+      return resource.data.status == 'closed' && !('winner' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['winner', 'candidateCount', 'drawnAt'])
+        && winner is map && winner.keys().hasOnly(['saleId', 'number', 'clientName'])
+        && exists(salePath)
+        && get(salePath).data.raffleCityKey == key
+        && get(salePath).data.raffleNumber == winner.number
+        && get(salePath).data.get('clientName', '') == winner.clientName
+        && request.resource.data.candidateCount is int && request.resource.data.candidateCount > 0
+        && request.resource.data.candidateCount < resource.data.nextNumber
+        && request.resource.data.drawnAt == request.time;
+    }
+
     match /users/{uid} {
       allow read, write: if false;
 
@@ -303,18 +365,40 @@ service cloud.firestore {
           && nonNegativeNumber(request.resource.data.amountPaid)
           && nonNegativeNumber(request.resource.data.pendingAmount)
           && request.resource.data.pendingAmount <= request.resource.data.total
-          && validOptionalSaleTrip(uid);
+          && validOptionalSaleTrip(uid)
+          && validSaleRaffle(uid, saleId, request.resource.data);
         allow update: if owner(uid)
           && request.resource.data.get('clientId', null) == resource.data.get('clientId', null)
           && request.resource.data.get('items', []) is list
           && unchangedOrNumber('total')
           && unchangedOrNumber('amountPaid')
           && unchangedOrNumber('pendingAmount')
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['raffleCityKey', 'raffleCity', 'raffleNumber'])
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['tripId', 'tripName'])
             || validOptionalSaleTrip(uid));
         // Compras com recebimento nunca são excluídas, preservando o histórico.
         allow delete: if owner(uid)
-          && resource.data.get('amountPaid', 0) == 0;
+          && resource.data.get('amountPaid', 0) == 0
+          && (!('raffleCityKey' in resource.data)
+            || get(rafflePath(uid, resource.data.raffleCityKey)).data.status == 'open');
+      }
+
+      match /raffleCities/{key} {
+        allow read: if owner(uid);
+        allow create: if owner(uid) && raffleCityKey(key)
+          && request.resource.data.keys().hasOnly(['status', 'startedAt', 'nextNumber', 'lastSaleId'])
+          && request.resource.data.status == 'open'
+          && request.resource.data.startedAt == request.time
+          && request.resource.data.nextNumber == 1
+          && request.resource.data.lastSaleId == '';
+        allow update: if owner(uid) && raffleCityKey(key)
+          && (advanceRaffle(uid, key)
+            || (resource.data.status == 'open'
+              && request.resource.data.status == 'closed'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'closedAt'])
+              && request.resource.data.closedAt == request.time)
+            || recordRaffleWinner(uid, key));
+        allow delete: if false;
       }
 
       match /sales/{saleId}/payments/{paymentId} {
@@ -452,3 +536,4 @@ service cloud.firestore {
     }
   }
 }
+
