@@ -5,7 +5,7 @@ export const RAFFLE_CITIES = CLIENT_CITIES.map((label) => ({
   label,
   key: getClientCityKey(label).replace(/ /g, "-"),
 }));
-export const raffleEnabled = import.meta.env?.VITE_RC_RAFFLE_ENABLED === "true";
+export const raffleEnabled = import.meta.env?.MODE === "production" || (import.meta.env?.MODE !== "readonly" && import.meta.env?.VITE_RC_RAFFLE_ENABLED === "true");
 
 export function raffleCity(value) {
   const key = getClientCityKey(value).replace(/ /g, "-");
