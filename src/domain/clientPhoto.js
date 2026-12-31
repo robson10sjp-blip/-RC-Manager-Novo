@@ -1,23 +1,26 @@
 import { getCanonicalClientCity, getClientCityKey, normalizeSearchText } from "./clientCities.js";
-import { displayCpf, displayPhone, normalizePersonName } from "./clientFields.js";
+import { displayCpf, normalizePersonName, splitClientPhone, composeClientPhone, phoneFromClientForm } from "./clientFields.js";
 const str = (value) => typeof value === "string" ? value.trim() : "";
 const digits = (value) => String(value ?? "").replace(/\D/g, "");
 export function photoFieldsToForm(fields = {}) {
   const city = getCanonicalClientCity(fields.city);
   const phone = str(fields.phone);
+  const phoneParts = splitClientPhone(phone);
   const cpf = str(fields.cpf);
   const notes = [str(fields.notes), str(fields.identity) && "Identidade: " + str(fields.identity), str(fields.seller) && "Vendedor: " + str(fields.seller)].filter(Boolean).join("\n");
   const warnings = [];
   if (!str(fields.name)) warnings.push("Nome não identificado.");
   if (!city) warnings.push(str(fields.city) ? "Confira a cidade lida: " + str(fields.city) : "Selecione a cidade.");
-  if (phone && digits(phone).length < 10) warnings.push("Telefone sem DDD. Complete ou deixe em branco.");
+  if (composeClientPhone(phoneParts.phoneDdd, phoneParts.phone) === null) warnings.push("Confira o telefone lido ou deixe em branco.");
   if (cpf && digits(cpf).length !== 11) warnings.push("Confira o CPF.");
-  return { form: { name: normalizePersonName(fields.name), nickname: normalizePersonName(fields.nickname), city, street: str(fields.street), number: str(fields.number), district: str(fields.district), phone: displayPhone(phone), cpf: displayCpf(cpf), notes, totalDebt: "" }, warnings };
+  return { form: { name: normalizePersonName(fields.name), nickname: normalizePersonName(fields.nickname), city, street: str(fields.street), number: str(fields.number), district: str(fields.district), ...phoneParts, cpf: displayCpf(cpf), notes, totalDebt: "" }, warnings };
 }
 // Compara o cadastro já carregado do Firebase, sem enviar sua lista à IA.
 function phoneDigits(value) {
-  const number = digits(value);
-  return (number.length === 12 || number.length === 13) && number.startsWith("55") ? number.slice(2) : number;
+  let number = digits(value);
+  if ((number.length === 12 || number.length === 13) && number.startsWith("55")) number = number.slice(2);
+  if ((number.length === 11 || number.length === 12) && number.startsWith("0")) number = number.slice(1);
+  return number;
 }
 function almostSameName(first, second) {
   if (Math.min(first.length, second.length) < 11 || !first.includes(" ") || !second.includes(" ") || Math.abs(first.length - second.length) > 1) return false;
@@ -33,7 +36,7 @@ function almostSameName(first, second) {
   return shorter.slice(index) === longer.slice(index + 1);
 }
 export function findClientMatches(form, clients) {
-  const cpf = digits(form.cpf), phone = phoneDigits(form.phone), name = normalizeSearchText(form.name), city = getClientCityKey(form.city);
+  const cpf = digits(form.cpf), phone = phoneDigits(phoneFromClientForm(form)), name = normalizeSearchText(form.name), city = getClientCityKey(form.city);
   return clients.map(client => {
     const oldCpf = digits(client.cpf), oldPhone = phoneDigits(client.phone), oldName = normalizeSearchText(client.name);
     const sameCity = Boolean(city) && city === getClientCityKey(client.city);
@@ -59,5 +62,5 @@ export function findPhotoDuplicates(form, clients) {
   return findClientMatches(form, clients).map(match => match.client);
 }
 export function duplicateDecisionKey(form, matches) {
-  return JSON.stringify([normalizeSearchText(form.name), getClientCityKey(form.city), phoneDigits(form.phone), digits(form.cpf), matches.map(match => [match.client.id, match.reasons])]);
+  return JSON.stringify([normalizeSearchText(form.name), getClientCityKey(form.city), phoneDigits(phoneFromClientForm(form)), digits(form.cpf), matches.map(match => [match.client.id, match.reasons])]);
 }

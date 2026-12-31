@@ -26,9 +26,12 @@ import {
   displayCpf,
   displayPhone,
   formatCpf,
-  formatPhone,
+  DEFAULT_CLIENT_DDD,
+  formatClientDdd,
+  formatLocalPhone,
+  splitClientPhone,
+  composeClientPhone,
   isValidCpf,
-  isValidPhone,
   normalizePersonName,
 } from "../domain/clientFields";
 import {
@@ -99,6 +102,7 @@ import "./ClientsPremium.css";
 const emptyForm = {
   name: "",
   nickname: "",
+  phoneDdd: DEFAULT_CLIENT_DDD,
   phone: "",
   cpf: "",
   city: "",
@@ -902,7 +906,8 @@ export default function ClientsPage() {
 
     const masked =
       name === "cpf" ? formatCpf(value)
-      : name === "phone" ? formatPhone(value)
+      : name === "phoneDdd" ? value.replace(/\D/g, "").slice(0, 3)
+      : name === "phone" ? formatLocalPhone(value)
       : isPersonName
         ? `${normalizePersonName(value)}${hasTrailingSpace ? " " : ""}`
       : value;
@@ -1129,12 +1134,11 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
       return;
     }
 
-    if (
-      form.phone.trim() &&
-      form.phone !== displayPhone(original?.phone) &&
-      !isValidPhone(form.phone)
-    ) {
-      alert("Telefone incompleto. Use (00) 00000-0000 ou (00) 0000-0000.");
+    const composedPhone = composeClientPhone(form.phoneDdd, form.phone);
+    const originalPhone = splitClientPhone(original?.phone);
+    const phoneUnchanged = original && form.phoneDdd === originalPhone.phoneDdd && form.phone === originalPhone.phone;
+    if (composedPhone === null && !phoneUnchanged) {
+      alert("Confira o DDD e o telefone: informe 8 ou 9 dígitos, ou deixe o telefone em branco.");
       return;
     }
 
@@ -1159,7 +1163,7 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
           original?.nickname === form.nickname
             ? original.nickname
             : normalizePersonName(form.nickname),
-        phone: form.phone.trim(),
+        phone: composedPhone === null ? String(original?.phone ?? "") : composedPhone,
         cpf: form.cpf.trim(),
         city: canonicalCity,
         street: form.street.trim(),
@@ -1229,7 +1233,7 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
     setForm({
       name: client.name || "",
       nickname: client.nickname || "",
-      phone: displayPhone(client.phone),
+      ...splitClientPhone(client.phone),
       cpf: displayCpf(client.cpf),
       city: getCanonicalClientCity(client.city),
       street: client.street || "",
@@ -1438,19 +1442,47 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
           />
         </label>
 
-        <label>
-          Telefone
-          <input
-            type="tel"
-            inputMode="numeric"
-            maxLength={15}
-            name="phone"
-            value={form.phone}
-            onChange={handleChange}
-            placeholder="(00) 00000-0000"
-            disabled={saving}
-          />
-        </label>
+        <div className="cl-phone-fields cl-wide">
+          <label>
+            DDD
+            <input
+              type="tel"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={3}
+              name="phoneDdd"
+              value={form.phoneDdd}
+              onChange={handleChange}
+              onBlur={() => setForm(current => ({ ...current, phoneDdd: formatClientDdd(current.phoneDdd) }))}
+              placeholder="094"
+              disabled={saving}
+            />
+          </label>
+          <label>
+            Telefone
+            <input
+              type="tel"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={10}
+              name="phone"
+              value={form.phone}
+              onChange={handleChange}
+              onPaste={event => {
+                const pasted = event.clipboardData.getData("text");
+                if (pasted.replace(/\D/g, "").length >= 10) {
+                  const parts = splitClientPhone(pasted, form.phoneDdd);
+                  if (composeClientPhone(parts.phoneDdd, parts.phone) !== null) {
+                    event.preventDefault();
+                    setForm(current => ({ ...current, ...parts }));
+                  }
+                }
+              }}
+              placeholder="00000-0000"
+              disabled={saving}
+            />
+          </label>
+        </div>
 
         <label>
           CPF
