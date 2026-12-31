@@ -1,5 +1,4 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import PageHeader from "../components/PageHeader.jsx";
 import QuickSalePicker from "../components/QuickSalePicker.jsx";
 import { onAuthStateChanged } from "firebase/auth";
@@ -15,27 +14,18 @@ import {
   LuShoppingBag,
   LuTrash2,
 } from "react-icons/lu";
-import ReceiptTemplate from "../components/receipts/ReceiptTemplate";
-import ReceiptImageActions from "../components/receipts/ReceiptImageActions.jsx";
+import ReceiptViewer from "../components/receipts/ReceiptViewer.jsx";
 import FinancialValue from "../components/FinancialValue.jsx";
 import TripPeriodFilter from "../components/TripPeriodFilter.jsx";
 import useTripScope, { useViewState } from "../hooks/useTripScope.js";
 import { useFinancialPrivacy } from "../context/financialPrivacy.js";
 import {
-  buildTripOptions, getSaleTripEditFields,
+  buildTripOptions,
   getTripOptionLabel, getTripSelectionLabel,
 } from "../domain/tripIdentity.js";
 import { getSaleDate, getSaleDateInput, getSaleTrip, saleDateInput } from "../domain/saleTrip.js";
 import { getClientCityDisplay, getClientCityKey } from "../domain/clientCities.js";
 import { buildSaleTripAudit, getSalesSummary, groupSalesByTrip, selectSaleRows } from "../domain/saleTripReport.js";
-import {
-  buildReceiptPdfFile,
-  canShareReceiptFile,
-  downloadReceiptFile,
-  generateReceiptPdf,
-  printReceipt,
-  shareReceiptFile,
-} from "../components/receipts/generateReceiptPdf";
 import {
   adjustLegacyClientDebt,
   applyPaymentToSale,
@@ -46,7 +36,6 @@ import {
   isSaleOverdue as checkSaleOverdue,
   prepareSaleReceipt,
   reusePaymentOperation,
-  updateStockAfterSale,
   applyStockDelta,
   calculateStockDeltas,
   getMaxEditableQuantity,
@@ -60,6 +49,7 @@ import {
 } from "firebase/firestore";
 
 import { auth, db } from "../firebase/config";
+import { useOfflineProducts, useOfflineSales } from "../context/offlineSales.js";
 import { runTransaction } from "../firebase/firestoreAccess";
 import "./ClientsPremium.css";
 import "./SalesPremium.css";
@@ -94,20 +84,17 @@ function createEmptySale() {
 
 export default function SalesPage() {
   const { hidden: financialValuesHidden } = useFinancialPrivacy();
-  const receiptRef = useRef(null);
-  const pdfReceiptRef = useRef(null);
   const [selectedReceiptSale, setSelectedReceiptSale] = useState(null);
-  const [showReceipt, setShowReceipt] = useState(false);
   const [clients, setClients] = useState([]);
-  const [products, setProducts] = useState([]);
+  const [loadedProducts, setProducts] = useState([]);
+  const products = useOfflineProducts(loadedProducts);
+  const { save: saveOfflineSale } = useOfflineSales();
   const [sales, setSales] = useState([]);
   const location = useLocation();
   const requestedClientId = location.state?.newSaleClientId || "";
   const [searchText, setSearchText] = useViewState("sales:search", "");
   const [cityFilter, setCityFilter] = useViewState("sales:city", "all");
   const [clientSearch, setClientSearch] = useState("");
-  const [receiptPdf, setReceiptPdf] = useState({ key: null, status: "idle", file: null });
-  const [receiptNotice, setReceiptNotice] = useState("");
   const [sortOrder, setSortOrder] = useViewState("sales:order", "newest");
   const [salesLoadError, setSalesLoadError] = useState("");
   const [salesSnapshot, setSalesSnapshot] = useState(null);
@@ -291,7 +278,6 @@ export default function SalesPage() {
 
   const pendingAmount = Math.max(total - amountPaid, 0);
 
-  const saleStatus = calculateSaleAmounts(sale.items, amountPaid).status;
 
   const displayedSales = useMemo(() => selectSaleRows(sales, {
     trip: tripFilter, city: cityFilter, search: searchText, clients, order: sortOrder,
@@ -410,7 +396,7 @@ export default function SalesPage() {
     setSale((current) => {
       const updatedSale = { ...current, items };
 
-      if (current.paymentMethod === "avista") {
+      if (current.paymentMethod === "avista" && !editingSaleId) {
         updatedSale.amountPaid = String(
           items.reduce(
             (sum, item) =>
@@ -480,7 +466,7 @@ export default function SalesPage() {
         items: newItems,
       };
 
-      if (updatedSale.paymentMethod === "avista") {
+      if (updatedSale.paymentMethod === "avista" && !editingSaleId) {
         const updatedTotal = newItems.reduce(
           (sum, item) =>
             sum +
@@ -514,7 +500,7 @@ export default function SalesPage() {
         items: newItems,
       };
 
-      if (updatedSale.paymentMethod === "avista") {
+      if (updatedSale.paymentMethod === "avista" && !editingSaleId) {
         const updatedTotal = newItems.reduce(
           (sum, item) =>
             sum +
@@ -743,105 +729,10 @@ export default function SalesPage() {
 
   function handleOpenReceipt(currentSale) {
     setSelectedReceiptSale(prepareSaleReceipt(currentSale));
-    setShowReceipt(true);
   }
 
   function handleCloseReceipt() {
-    setShowReceipt(false);
     setSelectedReceiptSale(null);
-    setReceiptNotice("");
-  }
-
-  async function handleDownloadReceipt() {
-    if (!pdfReceiptRef.current || !selectedReceiptSale) return;
-
-    try {
-      if (receiptStatus === "ready" && receiptPdf.file) {
-        downloadReceiptFile(receiptPdf.file);
-        return;
-      }
-
-      await generateReceiptPdf(
-        pdfReceiptRef.current,
-        selectedReceiptSale.receiptNumber
-      );
-    } catch (error) {
-      console.error("Erro ao gerar PDF do recibo:", error);
-      alert("Não foi possível gerar o PDF do recibo.");
-    }
-  }
-
-  const receiptKey = showReceipt && selectedReceiptSale ? String(selectedReceiptSale.receiptNumber) : null;
-  const receiptStatus = receiptKey && receiptPdf.key === receiptKey ? receiptPdf.status : "preparing";
-
-  // Gera o PDF assim que o recibo abre, para o clique em Compartilhar ser imediato
-  // (o navegador exige que o compartilhamento ocorra logo após o toque).
-  useEffect(() => {
-    if (!receiptKey) return undefined;
-
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const file = await buildReceiptPdfFile(pdfReceiptRef.current, receiptKey);
-        if (!cancelled) setReceiptPdf({ key: receiptKey, status: "ready", file });
-      } catch (error) {
-        console.error("Erro ao gerar PDF do recibo:", error);
-        if (!cancelled) setReceiptPdf({ key: receiptKey, status: "error", file: null });
-      }
-
-    }, 400);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [receiptKey]);
-
-  function handleRetryReceipt() {
-    setReceiptNotice("");
-    const key = receiptKey;
-    setReceiptPdf({ key: null, status: "idle", file: null });
-    buildReceiptPdfFile(pdfReceiptRef.current, key)
-      .then((file) => setReceiptPdf({ key, status: "ready", file }))
-      .catch((error) => {
-        console.error("Erro ao gerar PDF do recibo:", error);
-        setReceiptPdf({ key, status: "error", file: null });
-      });
-  }
-
-  async function handleShareReceipt() {
-    const file = receiptPdf.file;
-    if (!file || receiptStatus !== "ready") return;
-
-    setReceiptNotice("");
-
-    if (!canShareReceiptFile(file)) {
-      setReceiptNotice(
-        "Este navegador ou dispositivo não permite compartilhar o PDF diretamente. Use “Baixar PDF” e envie o arquivo pelo WhatsApp."
-      );
-      return;
-    }
-
-    try {
-      await shareReceiptFile(file);
-    } catch (error) {
-      console.error("Erro ao compartilhar recibo:", error);
-      setReceiptNotice(
-        "Não foi possível abrir o compartilhamento. O PDF foi baixado para você enviar manualmente."
-      );
-      downloadReceiptFile(file);
-    }
-  }
-
-  async function handlePrintReceipt() {
-    if (!selectedReceiptSale || !pdfReceiptRef.current) return;
-
-    try {
-      await printReceipt(pdfReceiptRef.current);
-    } catch (error) {
-      console.error("Erro ao imprimir recibo:", error);
-      alert("Não foi possível abrir a impressão do recibo.");
-    }
   }
 
   async function handleDeleteSale(currentSale) {
@@ -1107,172 +998,7 @@ export default function SalesPage() {
         return;
       }
 
-      const clientReference = doc(
-        db,
-        "users",
-        user.uid,
-        "clients",
-        sale.clientId
-      );
-
-      const saleReference = doc(
-        collection(
-          db,
-          "users",
-          user.uid,
-          "sales"
-        )
-      );
-
-      const initialPaymentReference =
-        amountPaid > 0
-          ? doc(
-              collection(
-                db,
-                "users",
-                user.uid,
-                "sales",
-                saleReference.id,
-                "payments"
-              )
-            )
-          : null;
-
-      const productReferences = sale.items.map(
-        (item) => ({
-          item,
-          reference: doc(
-            db,
-            "users",
-            user.uid,
-            "products",
-            item.productId
-          ),
-        })
-      );
-
-      await runTransaction(
-        db,
-        async (transaction) => {
-          const clientSnapshot =
-            await transaction.get(clientReference);
-
-          if (!clientSnapshot.exists()) {
-            throw new Error(
-              "O cliente selecionado não foi encontrado."
-            );
-          }
-
-          const productSnapshots = [];
-
-          for (const productData of productReferences) {
-            const productSnapshot =
-              await transaction.get(
-                productData.reference
-              );
-
-            productSnapshots.push({
-              ...productData,
-              snapshot: productSnapshot,
-            });
-          }
-
-          const requestedQuantities = calculateStockDeltas([], sale.items);
-          const updatedProducts = new Set();
-          const savedItems = productSnapshots.map(
-            ({ item, reference, snapshot }) => {
-              if (!snapshot.exists()) {
-                throw new Error(
-                  "Um dos produtos selecionados não foi encontrado."
-                );
-              }
-
-              const product = snapshot.data();
-
-              const currentQuantity = Number(
-                product.quantity || 0
-              );
-
-              const saleQuantity = Number(
-                item.quantity || 0
-              );
-
-              const productQuantity = requestedQuantities.get(item.productId);
-              if (productQuantity > currentQuantity) {
-                throw new Error(
-                  `Estoque insuficiente para ${product.name}. Disponível: ${currentQuantity}.`
-                );
-              }
-
-              if (!updatedProducts.has(item.productId)) transaction.update(reference, {
-                quantity: updateStockAfterSale(
-                  currentQuantity,
-                  productQuantity
-                ),
-                updatedAt: serverTimestamp(),
-              });
-              updatedProducts.add(item.productId);
-
-              return {
-                productId: snapshot.id,
-                code: product.code || "",
-                name: product.name || "",
-                category:
-                  product.category || "",
-                size: product.size || "",
-                color: product.color || "",
-                quantity: saleQuantity,
-                unitPrice: Number(item.price || 0),
-                subtotal:
-                  saleQuantity *
-                  Number(item.price || 0),
-                ...itemPersonFields(item, sale),
-              };
-            }
-          );
-
-          const clientData = clientSnapshot.data();
-
-          transaction.set(saleReference, {
-            balanceModel: "per-sale",
-            clientId: sale.clientId,
-            clientName:
-              clientData.name ||
-              selectedClient?.name ||
-              "",
-            items: savedItems,
-            ...salePeopleFields(sale),
-            total,
-            amountPaid,
-            pendingAmount,
-            paymentMethod:
-              sale.paymentMethod,
-            status: saleStatus,
-            saleDate: new Date(`${sale.saleDate}T12:00:00-03:00`),
-            dueDate: sale.dueDate
-              ? new Date(`${sale.dueDate}T12:00:00`)
-              : null,
-            ...getSaleTripEditFields(sale, true),
-            tripCity: sale.tripCity.trim() || clientData.city || "",
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          if (initialPaymentReference) {
-            transaction.set(initialPaymentReference, {
-              saleId: saleReference.id,
-              clientId: sale.clientId,
-              value: amountPaid,
-              previousBalance: total,
-              remainingBalance: pendingAmount,
-              type: "initial",
-              createdAt: serverTimestamp(),
-            });
-          }
-        }
-      );
-
-      alert("Venda registrada com sucesso!");
+      await saveOfflineSale(sale, selectedClient);
 
       clearSale();
     } catch (error) {
@@ -1319,16 +1045,6 @@ export default function SalesPage() {
         return;
       }
       const savedPaid = Number(oldSale.amountPaid || 0);
-
-      if (
-        savedPaid > 0 &&
-        Math.round(total * 100) !==
-          Math.round(Number(oldSale.total || 0) * 100)
-      ) {
-        throw new Error(
-          "Não é possível alterar os produtos ou o total de uma compra com recebimentos. Ajuste somente os dados de data e viagem."
-        );
-      }
 
       if (total < savedPaid) {
         throw new Error(
@@ -1531,7 +1247,7 @@ export default function SalesPage() {
           ? { saleDate: new Date(`${sale.saleDate}T12:00:00-03:00`) } : {}),
         ...(createSaleEditForm(oldSale).dueDate !== sale.dueDate
           ? { dueDate: sale.dueDate ? new Date(`${sale.dueDate}T12:00:00`) : null } : {}),
-        tripCity: sale.tripCity.trim(),
+        tripCity: getClientCityDisplay(sale.tripCity.trim()),
         updatedAt: serverTimestamp(),
       });
     });
@@ -1657,7 +1373,7 @@ export default function SalesPage() {
                 >
                   {client.name}
                   {client.nickname ? ` (${client.nickname})` : ""}
-                  {client.city ? ` — ${client.city}` : ""}
+                  {client.city ? ` — ${getClientCityDisplay(client.city)}` : ""}
                 </option>
               ))}
             </select>
@@ -2263,97 +1979,12 @@ export default function SalesPage() {
       </section>
       </div>
 
-      {showReceipt && selectedReceiptSale && createPortal(
-        <div className="sales-receipt-overlay" style={styles.receiptModalOverlay}>
-          <div style={styles.receiptModal}>
-            <div style={styles.receiptModalHeader}>
-              <div>
-                <strong style={styles.receiptModalTitle}>
-                  Visualizar recibo
-                </strong>
-                <span style={styles.receiptModalSubtitle}>
-                  Confira os dados antes de baixar ou imprimir.
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleCloseReceipt}
-                style={styles.receiptCloseButton}
-                aria-label="Fechar recibo"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={styles.receiptPreviewArea}>
-              <ReceiptTemplate
-                ref={receiptRef}
-                layout="continuous"
-                sale={selectedReceiptSale}
-                tripOptions={knownTrips}
-                receiptNumber={selectedReceiptSale.receiptNumber}
-                sellerName="Robson Henrique"
-                companyName="RC Confecções"
-              />
-            </div>
-            <div hidden aria-hidden="true">
-              <ReceiptTemplate ref={pdfReceiptRef} sale={selectedReceiptSale} tripOptions={knownTrips}
-                receiptNumber={selectedReceiptSale.receiptNumber} companyName="RC Confecções" />
-            </div>
-
-            <div style={styles.receiptModalActions}>
-              <button
-                type="button"
-                onClick={handleCloseReceipt}
-                style={styles.receiptCancelButton}
-              >
-                Fechar
-              </button>
-
-              <button
-                type="button"
-                onClick={handlePrintReceipt}
-                style={styles.receiptPrintButton}
-              >
-                🖨️ Imprimir
-              </button>
-
-              <button
-                type="button"
-                onClick={receiptStatus === "error" ? handleRetryReceipt : handleShareReceipt}
-                disabled={receiptStatus === "preparing"}
-                style={{
-                  ...styles.receiptDownloadButton,
-                  opacity: receiptStatus === "preparing" ? 0.65 : 1,
-                }}
-              >
-                {receiptStatus === "preparing"
-                  ? "Preparando PDF..."
-                  : receiptStatus === "error"
-                    ? "Tentar novamente"
-                    : "📤 Compartilhar PDF"}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleDownloadReceipt}
-                style={styles.receiptDownloadButton}
-              >
-                ⬇️ Baixar PDF
-              </button>
-
-              <ReceiptImageActions receiptRef={receiptRef} sale={selectedReceiptSale} onNotice={setReceiptNotice} />
-            </div>
-
-            {(receiptNotice || receiptStatus === "error") && (
-              <p role="status" style={{ margin: "10px 0 0", color: "#92400e", fontSize: 14 }}>
-                {receiptNotice || "Não foi possível preparar o PDF. Toque em “Tentar novamente” ou em “Baixar PDF”."}
-              </p>
-            )}
-          </div>
-        </div>,
-        document.body
+      {selectedReceiptSale && (
+        <ReceiptViewer
+          sale={selectedReceiptSale}
+          tripOptions={knownTrips}
+          onClose={handleCloseReceipt}
+        />
       )}
     </div>
   );
@@ -2870,131 +2501,6 @@ const styles = {
     background: "#16a34a",
     color: "#ffffff",
     fontWeight: "700",
-  },
-
-  receiptButton: {
-    border: 0,
-    borderRadius: "8px",
-    padding: "9px 11px",
-    background: "#7c3aed",
-    color: "#ffffff",
-    fontWeight: "700",
-    cursor: "pointer",
-  },
-
-
-  receiptModalOverlay: {
-    position: "fixed",
-    inset: 0,
-    zIndex: 9999,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: "20px 20px var(--receipt-bottom-space, 20px)",
-    background: "rgba(15, 23, 42, 0.82)",
-    backdropFilter: "blur(4px)",
-  },
-
-  receiptModal: {
-    width: "min(720px, 100%)",
-    maxHeight: "calc(100dvh - 20px - var(--receipt-bottom-space, 20px))",
-    display: "flex",
-    flexDirection: "column",
-    overflow: "hidden",
-    borderRadius: "18px",
-    background: "#ffffff",
-    boxShadow: "0 30px 80px rgba(0, 0, 0, 0.35)",
-  },
-
-  receiptModalHeader: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "16px",
-    padding: "16px 20px",
-    borderBottom: "1px solid #e2e8f0",
-  },
-
-  receiptModalTitle: {
-    display: "block",
-    color: "#0f172a",
-    fontSize: "18px",
-  },
-
-  receiptModalSubtitle: {
-    display: "block",
-    marginTop: "3px",
-    color: "#64748b",
-    fontSize: "12px",
-  },
-
-  receiptCloseButton: {
-    width: "38px",
-    height: "38px",
-    border: 0,
-    borderRadius: "50%",
-    background: "#f1f5f9",
-    color: "#0f172a",
-    fontSize: "18px",
-    cursor: "pointer",
-  },
-
-  receiptPreviewArea: {
-    flex: 1,
-    overflow: "auto",
-    padding: "18px",
-    background: "#e2e8f0",
-  },
-
-  receiptModalActions: {
-    display: "flex",
-    justifyContent: "flex-end",
-    flexWrap: "wrap",
-    gap: "10px",
-    padding: "14px 20px",
-    borderTop: "1px solid #e2e8f0",
-  },
-
-  receiptCancelButton: {
-    border: 0,
-    borderRadius: "9px",
-    padding: "11px 16px",
-    background: "#e2e8f0",
-    color: "#334155",
-    fontWeight: "700",
-    cursor: "pointer",
-  },
-
-  receiptPrintButton: {
-    border: 0,
-    borderRadius: "9px",
-    padding: "11px 16px",
-    background: "#0f172a",
-    color: "#ffffff",
-    fontWeight: "700",
-    cursor: "pointer",
-  },
-
-  receiptDownloadButton: {
-    border: 0,
-    borderRadius: "9px",
-    padding: "11px 16px",
-    background: "#e0aa00",
-    color: "#111111",
-    fontWeight: "800",
-    cursor: "pointer",
-  },
-
-  receiptImageButton: {
-    border: 0,
-    borderRadius: "9px",
-    padding: "11px 16px",
-    background: "#0b1f4d",
-    color: "#f5c542",
-    fontWeight: "800",
-    cursor: "pointer",
-    flex: "1 1 140px",
-    minWidth: 0,
   },
 
   deleteSaleButton: {

@@ -8,10 +8,12 @@ import { useViewState } from "../hooks/useTripScope.js";
 import useClientTrips from "../hooks/useClientTrips.js";
 import { filterRecordsByTrip, getTripSelectionLabel } from "../domain/tripIdentity.js";
 import { calculateTripFinancialSummary } from "../domain/sales.js";
+import { getSalesSummary } from "../domain/saleTripReport.js";
 import { buildCollectionsReport } from "../domain/secretaryCollections.js";
 import { getClientCityDisplay, getClientCityKey } from "../domain/clientCities.js";
 import { buildClientVisitSummary } from "../domain/clientRecords.js";
 import { getSalePendingAmount } from "../domain/financeReceivables.js";
+import { toDate } from "../utils/dates.js";
 import PageSectionNav from "../components/PageSectionNav.jsx";
 import usePageSection from "../hooks/usePageSection.js";
 import { maskFinancialText, useFinancialPrivacy } from "../context/financialPrivacy.js";
@@ -143,6 +145,40 @@ function CollectionsCards({ collections }) {
           </section>
         );
       })}
+    </div>
+  );
+}
+
+function formatCombinedDate(value) {
+  const date = toDate(value);
+  return date
+    ? date.toLocaleDateString("pt-BR", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+      })
+    : "Data inválida";
+}
+
+function CityVisitSummary({ summary }) {
+  const [showList, setShowList] = useState(false);
+  if (!summary) return null;
+
+  return (
+    <div className="secretary-city-visits">
+      <div>
+        <strong>Faltam visitar {summary.count} cliente(s)</strong>
+        <button type="button" onClick={() => setShowList((current) => !current)}>
+          {showList ? "Ocultar lista" : "Ver lista"}
+        </button>
+      </div>
+      {showList && (
+        <ul>
+          {summary.rows.length
+            ? summary.rows.map((name) => <li key={name}>{name}</li>)
+            : <li>Nenhum cliente pendente nesta seleção.</li>}
+        </ul>
+      )}
     </div>
   );
 }
@@ -582,14 +618,25 @@ export default function IntelligencePage() {
     ? clients
     : clients.filter((client) => getClientCityKey(client.city) === citySelection),
     [clients, citySelection]);
-  const periodSummary = useMemo(() => calculateTripFinancialSummary(
-    scopedSales,
-    citySelection === "all"
-      ? filterRecordsByTrip(expenses, tripScope.selection, tripScope.filterOptions)
-      : filterRecordsByTrip(expenses, tripScope.selection, tripScope.filterOptions),
-    products,
-    filterRecordsByTrip(payables, tripScope.selection, tripScope.filterOptions)
-  ), [scopedSales, expenses, products, payables, tripScope.selection, tripScope.filterOptions, citySelection]);
+  const periodSummary = useMemo(() => {
+    const financialSummary = calculateTripFinancialSummary(
+      scopedSales,
+      citySelection === "all"
+        ? filterRecordsByTrip(expenses, tripScope.selection, tripScope.filterOptions)
+        : filterRecordsByTrip(expenses, tripScope.selection, tripScope.filterOptions),
+      products,
+      filterRecordsByTrip(payables, tripScope.selection, tripScope.filterOptions)
+    );
+    const salesSummary = getSalesSummary(scopedSales);
+    return {
+      ...financialSummary,
+      count: salesSummary.count,
+      salesCount: salesSummary.count,
+      sold: salesSummary.sold,
+      received: salesSummary.received,
+      pending: salesSummary.pending,
+    };
+  }, [scopedSales, expenses, products, payables, tripScope.selection, tripScope.filterOptions, citySelection]);
   const periodCollections = useMemo(() => buildCollectionsReport({ clients: scopedClients, sales: scopedSales }),
     [scopedClients, scopedSales]);
   const dailyCollections = useMemo(() => buildCollectionsReport({ clients, sales }), [clients, sales]);
@@ -808,20 +855,21 @@ export default function IntelligencePage() {
       const summaryClients = effectiveCitySelection === "all"
         ? clients
         : clients.filter((client) => getClientCityKey(client.city) === effectiveCitySelection);
-      const summary = calculateTripFinancialSummary(summarySales, [], products, []);
+      const summary = getSalesSummary(summarySales);
       const report = buildCollectionsReport({ clients: summaryClients, sales: summarySales });
-      const pendingTotal = [
-        report.overdue,
-        report.today,
-        report.upcoming,
-        report.noDueDate,
-      ].reduce((total, group) => total + group.total, 0);
+      const pendingTotal = summary.pending;
       const overdue = report.overdue;
       const today = report.today;
       const upcoming = report.upcoming;
+      const soldReceivedDifference = Math.max(summary.sold - summary.received, 0);
       const combined = summarySales
         .filter((sale) => getSalePendingAmount(sale) > 0 && sale.agreedPaymentDate)
-        .map((sale) => `${sale.clientName || clientMap.get(sale.clientId)?.name || "Cliente"}: ${sale.agreedPaymentDate}`)
+        .map((sale) => {
+          const date = toDate(sale.agreedPaymentDate);
+          const label = formatCombinedDate(date);
+          const overdueOpen = date && date < new Date(new Date().setHours(0, 0, 0, 0));
+          return `${sale.clientName || clientMap.get(sale.clientId)?.name || "Cliente"}: ${label}${overdueOpen ? " (em atraso)" : ""}`;
+        })
         .slice(0, 20);
       let visitRows = [];
       if (effectiveCitySelection !== "all" && effectiveTripSelection !== "all") {
@@ -851,11 +899,12 @@ export default function IntelligencePage() {
         `Cidade: ${cityName}`,
         `Viagem: ${tripName}`,
         `${summary.salesCount} venda(s) · vendido ${currencyFormat(summary.sold)} · recebido ${currencyFormat(summary.received)} · saldo pendente ${currencyFormat(pendingTotal)}`,
+        `Diferença vendido menos recebido: ${currencyFormat(soldReceivedDifference)} (origem: saldos das vendas filtradas por cidade e viagem)`,
         `Cobranças atrasadas: ${overdue.count} (${currencyFormat(overdue.total)})`,
         `Vencendo hoje: ${today.count} (${currencyFormat(today.total)})`,
         `Próximas cobranças: ${upcoming.count} (${currencyFormat(upcoming.total)})`,
         `Datas combinadas: ${combined.length ? combined.join("; ") : "nenhuma registrada"}`,
-        `Clientes que faltam visitar: ${visitRows.length ? visitRows.join(", ") : "nenhum pendente nesta seleção"}`,
+        `Faltam visitar ${visitRows.length} cliente(s)`,
       ].join("\n");
       setDraft("");
       setMessages((current) => [
@@ -865,6 +914,10 @@ export default function IntelligencePage() {
           id: `message-${++messageId.current}`,
           role: "assistant",
           text: answer,
+          citySummary: {
+            count: visitRows.length,
+            rows: visitRows,
+          },
           actions: [
             { label: "Abrir cobranças", path: "/financeiro" },
             { label: "Abrir vendas", path: "/vendas" },
@@ -1365,7 +1418,7 @@ export default function IntelligencePage() {
           </select>
         </label>
         <label>
-          Viagem com ano
+          Viagem
           <select
             value={tripScope.selection}
             onChange={(event) => tripScope.setSelection(event.target.value)}
@@ -1393,9 +1446,9 @@ export default function IntelligencePage() {
           <p>{periodSummary.salesCount} vendas · vendido <FinancialValue>{currencyFormat(periodSummary.sold)}</FinancialValue>
             {" "}· recebido <FinancialValue>{currencyFormat(periodSummary.received)}</FinancialValue>
             {" "}· pendente <FinancialValue>{currencyFormat(periodSummary.pending)}</FinancialValue></p>
+          <CollectionsCards collections={{ report: periodCollections, tripLabel: tripScope.label, focusToday: false, provisional: false }} />
           <p>Despesas operacionais <FinancialValue>{currencyFormat(periodSummary.expenses)}</FinancialValue>
             {" "}· retiradas <FinancialValue>{currencyFormat(periodSummary.personalWithdrawals)}</FinancialValue></p>
-          <CollectionsCards collections={{ report: periodCollections, tripLabel: tripScope.label, focusToday: false, provisional: false }} />
           <p>Este filtro controla o resumo e as cobranças acima. No chat, informe o ano e a viagem na pergunta; o resumo matinal continua sendo de hoje.</p>
         </section>
       )}
@@ -1556,6 +1609,9 @@ export default function IntelligencePage() {
                 ) : (
                   <div className="secretary-message-body">
                     <p>{maskFinancialText(message.text, financialValuesHidden)}</p>
+                    {message.citySummary && (
+                      <CityVisitSummary summary={message.citySummary} />
+                    )}
                     {message.collections && (
                       <CollectionsCards collections={message.collections} />
                     )}

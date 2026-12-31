@@ -1080,11 +1080,7 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
             : normalizePersonName(form.nickname),
         phone: form.phone.trim(),
         cpf: form.cpf.trim(),
-        city:
-          original &&
-          getCanonicalClientCity(original.city) === canonicalCity
-            ? original.city
-            : canonicalCity,
+        city: canonicalCity,
         street: form.street.trim(),
         number: form.number.trim(),
         district: form.district.trim(),

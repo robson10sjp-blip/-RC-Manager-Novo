@@ -19,7 +19,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['netlify/**/*.js', 'src/**/*.test.js', 'tests/**/*.js'],
+    files: ['netlify/**/*.js', 'src/**/*.test.js', 'tests/**/*.js', 'playwright.config.js'],
     languageOptions: { globals: { ...globals.node } },
   },
 ])

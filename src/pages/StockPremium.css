@@ -910,3 +910,31 @@
     transition: none;
   }
 }
+
+.st-report-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.st-report-actions > div {
+  display: flex;
+  gap: 8px;
+}
+
+.st-restock-urgent {
+  background: #fee2e2;
+}
+
+.st-restock-needed {
+  background: #ffedd5;
+}
+
+.st-restock-ok {
+  background: #dcfce7;
+}
+
+.st-restock-low {
+  background: #f8fafc;
+}

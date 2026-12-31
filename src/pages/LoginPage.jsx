@@ -1,34 +1,63 @@
-import { useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   updateProfile,
+  onAuthStateChanged,
 } from "firebase/auth";
 
 import { auth } from "../firebase/config";
 import ForgotPasswordModal from "../components/ForgotPasswordModal.jsx";
+import { configureOfflineUnlock, verifyOfflinePassword } from "../services/offlineUnlock.js";
 import "../styles/login-premium.css";
 
-export default function LoginPage() {
+const allowedDestinations = new Set([
+  "/dashboard", "/clientes", "/produtos", "/vendas", "/estoque",
+  "/financeiro", "/despesas", "/fornecedores", "/inteligencia",
+]);
+
+export default function LoginPage({
+  offlineUnlockUser = null,
+  offlineRecord = null,
+  offlineRecordError = "",
+  offlineSetupRequired = false,
+  offlineSetupOnline = false,
+  offlineAccount = null,
+  onOfflineUnlock,
+  onOfflineConfigured,
+}) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
 
   const [mode, setMode] = useState("login");
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => ({
     name: "",
-    email: "",
+    email: offlineUnlockUser?.email || offlineAccount?.email || "",
     password: "",
     confirmPassword: "",
-  });
+  }));
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [showReset, setShowReset] = useState(false);
+  const submittingRef = useRef(false);
 
+  const isOfflineUnlock = Boolean(offlineUnlockUser);
   const isRegister = mode === "register";
+  const defaultDestination = allowedDestinations.has(location.pathname)
+    ? location.pathname
+    : "/dashboard";
+
+  useEffect(() => onAuthStateChanged(auth, (user) => {
+    const destination = searchParams.get("returnTo");
+    if (user && !submittingRef.current && !loading && !isOfflineUnlock && !offlineSetupRequired) {
+      navigate(allowedDestinations.has(destination) ? destination : defaultDestination, { replace: true });
+    }
+  }), [defaultDestination, isOfflineUnlock, loading, navigate, offlineSetupRequired, searchParams]);
 
   const buttonText = useMemo(() => {
     if (loading) {
@@ -101,6 +130,26 @@ export default function LoginPage() {
       return;
     }
 
+    if (isOfflineUnlock) {
+      const valid = await verifyOfflinePassword(
+        offlineUnlockUser,
+        password,
+        offlineRecord
+      );
+      if (!valid) {
+        setError("Senha incorreta. Seus dados continuam bloqueados.");
+        return;
+      }
+      setForm((current) => ({ ...current, password: "" }));
+      onOfflineUnlock?.();
+      return;
+    }
+
+    if (offlineSetupRequired && !offlineSetupOnline) {
+      setError("Conecte-se à internet para fazer o primeiro login e habilitar o acesso offline neste aparelho.");
+      return;
+    }
+
     if (isRegister) {
       if (!form.name.trim()) {
         setError("Digite seu nome.");
@@ -113,6 +162,7 @@ export default function LoginPage() {
       }
     }
 
+    submittingRef.current = true;
     try {
       setLoading(true);
 
@@ -126,32 +176,38 @@ export default function LoginPage() {
         await updateProfile(credential.user, {
           displayName: form.name.trim(),
         });
-
         setMessage("Conta criada com sucesso!");
+        try {
+          await configureOfflineUnlock(credential.user, password);
+          onOfflineConfigured?.(credential.user);
+        } catch (offlineError) {
+          console.error("Não foi possível configurar o acesso offline:", offlineError);
+          window.alert("A conta foi criada, mas o acesso offline não pôde ser configurado neste aparelho.");
+        }
       } else {
-        await signInWithEmailAndPassword(auth, email, password);
+        const credential = await signInWithEmailAndPassword(auth, email, password);
+        try {
+          await configureOfflineUnlock(credential.user, password);
+          onOfflineConfigured?.(credential.user);
+        } catch (offlineError) {
+          console.error("Não foi possível atualizar o acesso offline:", offlineError);
+          window.alert("Login válido, mas o acesso offline não pôde ser configurado neste aparelho.");
+        }
       }
+      setForm((current) => ({ ...current, password: "" }));
 
       const requestedDestination = searchParams.get("returnTo");
-      const allowedDestinations = new Set([
-        "/dashboard",
-        "/clientes",
-        "/produtos",
-        "/vendas",
-        "/estoque",
-        "/financeiro",
-        "/inteligencia",
-      ]);
       navigate(
         allowedDestinations.has(requestedDestination)
           ? requestedDestination
-          : "/dashboard",
+          : defaultDestination,
         { replace: true }
       );
     } catch (authError) {
       console.error("Erro de autenticação:", authError);
       setError(translateAuthError(authError));
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   }
@@ -179,7 +235,21 @@ export default function LoginPage() {
           </div>
         </header>
 
-        <div className="rc-login-tabs" role="tablist">
+        {isOfflineUnlock && (
+          <div className="rc-login-alert success" role="status">
+            Acesso offline deste aparelho · {offlineUnlockUser.email}
+          </div>
+        )}
+        {offlineSetupRequired && (
+          <div className="rc-login-alert error" role="alert">
+            {offlineSetupOnline
+              ? "Faça login com internet para habilitar o acesso offline neste aparelho."
+              : "Este aparelho ainda não foi habilitado. Conecte-se à internet para fazer o primeiro login."}
+          </div>
+        )}
+        {offlineRecordError && <div className="rc-login-alert error" role="alert">{offlineRecordError}</div>}
+
+        {!isOfflineUnlock && !offlineSetupRequired && <div className="rc-login-tabs" role="tablist">
           <button
             type="button"
             className={mode === "login" ? "active" : ""}
@@ -195,7 +265,7 @@ export default function LoginPage() {
           >
             Cadastrar
           </button>
-        </div>
+        </div>}
 
         <form onSubmit={handleSubmit} className="rc-login-form">
           {isRegister && (
@@ -227,7 +297,7 @@ export default function LoginPage() {
                 onChange={updateField}
                 placeholder="Digite seu e-mail"
                 autoComplete="email"
-                disabled={loading}
+                disabled={loading || isOfflineUnlock || Boolean(offlineSetupRequired && offlineAccount)}
               />
             </div>
           </label>
@@ -290,7 +360,7 @@ export default function LoginPage() {
             </label>
           )}
 
-          {!isRegister && (
+          {!isRegister && !isOfflineUnlock && !offlineSetupRequired && (
             <button
               type="button"
               className="rc-login-forgot"
@@ -301,16 +371,16 @@ export default function LoginPage() {
             </button>
           )}
 
-          {error && <div className="rc-login-alert error">{error}</div>}
-          {message && <div className="rc-login-alert success">{message}</div>}
+          {error && <div className="rc-login-alert error" role="alert">{error}</div>}
+          {message && <div className="rc-login-alert success" role="status">{message}</div>}
 
           <button
             type="submit"
             className="rc-login-submit"
-            disabled={loading}
+            disabled={loading || (offlineSetupRequired && !offlineSetupOnline) || Boolean(offlineRecordError && !offlineSetupOnline)}
           >
             <span>{isRegister ? "➕" : "↪"}</span>
-            {buttonText}
+            {isOfflineUnlock ? (loading ? "Desbloqueando..." : "Desbloquear") : buttonText}
           </button>
         </form>
 

@@ -4,7 +4,7 @@ import PageHeader from "../components/PageHeader.jsx";
 import FinancialValue from "../components/FinancialValue.jsx";
 import { useFinancialPrivacy } from "../context/financialPrivacy.js";
 import { onAuthStateChanged } from "firebase/auth";
-import { collection, onSnapshot } from "firebase/firestore";
+import { collection, doc, onSnapshot, setDoc } from "firebase/firestore";
 
 import { auth, db } from "../firebase/config";
 import {
@@ -48,6 +48,12 @@ import {
 } from "react-icons/lu";
 import "./DashboardPayables.css";
 import "./DashboardPremium.css";
+import { useOfflineSales } from "../context/offlineSales.js";
+import {
+  calculateSalesGoal,
+  getSalesGoalKey,
+  mergeConfirmedAndPendingSales,
+} from "../domain/salesGoal.js";
 
 export default function DashboardPage() {
   const { hidden: financialValuesHidden } = useFinancialPrivacy();
@@ -59,6 +65,18 @@ export default function DashboardPage() {
   const [trips, setTrips] = useState([]);
   const [showSupplierPurchases, setShowSupplierPurchases] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [userId, setUserId] = useState("");
+  const [salesGoals, setSalesGoals] = useState({});
+  const [goalYear, setGoalYear] = useState(2026);
+  const [goalTrip, setGoalTrip] = useState(4);
+  const [goalDraft, setGoalDraft] = useState("130.000,00");
+  const [goalSaving, setGoalSaving] = useState(false);
+  const [goalNotice, setGoalNotice] = useState("");
+  const offlineSales = useOfflineSales();
+  const pendingSales = useMemo(
+    () => offlineSales?.entries || [],
+    [offlineSales?.entries]
+  );
 
   useEffect(() => {
     let unsubscribeClients = null;
@@ -67,6 +85,7 @@ export default function DashboardPage() {
     let unsubscribeExpenses = null;
     let unsubscribePayables = null;
     let unsubscribeTrips = null;
+    let unsubscribeSalesGoals = null;
     let authGeneration = 0;
 
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
@@ -77,6 +96,9 @@ export default function DashboardPage() {
       if (unsubscribeExpenses) unsubscribeExpenses();
       if (unsubscribePayables) unsubscribePayables();
       if (unsubscribeTrips) unsubscribeTrips();
+      if (unsubscribeSalesGoals) unsubscribeSalesGoals();
+      setUserId(user?.uid || "");
+      setSalesGoals({});
       setClients([]);
       setProducts([]);
       setSales([]);
@@ -221,6 +243,33 @@ export default function DashboardPage() {
           console.error("Erro ao carregar viagens no Dashboard:", error);
         }
       );
+      unsubscribeSalesGoals = onSnapshot(
+        collection(db, "users", user.uid, "salesGoals"),
+        (snapshot) => {
+          if (generation !== authGeneration) return;
+          const goals = {};
+          snapshot.docs.forEach((goalDocument) => {
+            goals[goalDocument.id] = Number(goalDocument.data().value || 0);
+          });
+          setSalesGoals(goals);
+
+          const defaultKey = "trip-2026-4";
+          if (!snapshot.docs.some((goalDocument) => goalDocument.id === defaultKey)) {
+            setDoc(doc(db, "users", user.uid, "salesGoals", defaultKey), {
+              value: 130000,
+              tripYear: 2026,
+              tripNumber: 4,
+              updatedAt: new Date(),
+            }, { merge: true }).catch((error) => {
+              console.error("Erro ao salvar meta inicial:", error);
+            });
+          }
+        },
+        (error) => {
+          if (generation !== authGeneration) return;
+          console.error("Erro ao carregar metas de vendas:", error);
+        }
+      );
     });
 
     return () => {
@@ -233,6 +282,7 @@ export default function DashboardPage() {
       if (unsubscribeExpenses) unsubscribeExpenses();
       if (unsubscribePayables) unsubscribePayables();
       if (unsubscribeTrips) unsubscribeTrips();
+      if (unsubscribeSalesGoals) unsubscribeSalesGoals();
     };
   }, []);
 
@@ -265,6 +315,78 @@ export default function DashboardPage() {
     () => filterRecordsByTrip(payables, tripFilter, tripScope.filterOptions),
     [payables, tripScope.filterOptions, tripFilter]
   );
+  const goalKey = getSalesGoalKey(goalYear, goalTrip);
+  const goalValue = salesGoals[goalKey] ?? (goalKey === "trip-2026-4" ? 130000 : 0);
+  const goalSales = useMemo(() => {
+    const allSales = mergeConfirmedAndPendingSales(sales, pendingSales);
+    return filterRecordsByTrip(
+      allSales,
+      `trip-${goalYear}-${goalTrip}`,
+      tripScope.filterOptions
+    );
+  }, [goalTrip, goalYear, pendingSales, sales, tripScope.filterOptions]);
+  const goalResult = useMemo(
+    () => calculateSalesGoal({ goal: goalValue, sales: goalSales }),
+    [goalSales, goalValue]
+  );
+  const goalYears = useMemo(
+    () => [...new Set([2026, ...tripScope.years])].sort((first, second) => second - first),
+    [tripScope.years]
+  );
+
+  function formatGoalDraft(value) {
+    return value
+      ? value.toLocaleString("pt-BR", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })
+      : "";
+  }
+
+  function selectGoalPeriod(year, trip) {
+    setGoalYear(year);
+    setGoalTrip(trip);
+    const key = getSalesGoalKey(year, trip);
+    setGoalDraft(formatGoalDraft(
+      salesGoals[key] ?? (key === "trip-2026-4" ? 130000 : 0)
+    ));
+  }
+
+  async function saveSalesGoal(event) {
+    event.preventDefault();
+    if (!userId) {
+      setGoalNotice("Entre novamente para salvar a meta.");
+      return;
+    }
+    const normalized = goalDraft
+      .replace(/\s/g, "")
+      .replace(/\./g, "")
+      .replace(",", ".");
+    const value = Number(normalized);
+    if (!Number.isFinite(value) || value < 0) {
+      setGoalNotice("Informe um valor válido para a meta.");
+      return;
+    }
+
+    setGoalSaving(true);
+    setGoalNotice("");
+    try {
+      await setDoc(doc(db, "users", userId, "salesGoals", goalKey), {
+        value,
+        tripYear: goalYear,
+        tripNumber: goalTrip,
+        updatedAt: new Date(),
+      }, { merge: true });
+      setSalesGoals((current) => ({ ...current, [goalKey]: value }));
+      setGoalNotice("Meta salva.");
+    } catch (error) {
+      console.error("Erro ao salvar meta de vendas:", error);
+      setGoalNotice("Não foi possível salvar agora. Tente novamente.");
+    } finally {
+      setGoalSaving(false);
+    }
+  }
+
   const tripFinancials = useMemo(
     () => calculateTripFinancialSummary(
       selectedSales,
@@ -523,6 +645,106 @@ export default function DashboardPage() {
                 </article>
               ))}
             </div>
+
+            <section className="dash-sales-goal" aria-label="Meta de vendas">
+              <div className="dash-sales-goal-heading">
+                <div>
+                  <span>Meta de vendas</span>
+                  <h3>{goalTrip}ª viagem de {goalYear}</h3>
+                </div>
+                <form className="dash-sales-goal-editor" onSubmit={saveSalesGoal}>
+                  <label>
+                    Ano
+                    <select
+                      aria-label="Ano da meta de vendas"
+                      value={goalYear}
+                      onChange={(event) => selectGoalPeriod(Number(event.target.value), goalTrip)}
+                    >
+                      {goalYears.map((year) => (
+                        <option key={year} value={year}>{year}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Viagem
+                    <select
+                      aria-label="Viagem da meta de vendas"
+                      value={goalTrip}
+                      onChange={(event) => selectGoalPeriod(goalYear, Number(event.target.value))}
+                    >
+                      {[1, 2, 3, 4].map((number) => (
+                        <option key={number} value={number}>{number}ª viagem</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Valor da meta
+                    <input
+                      aria-label="Valor da meta de vendas"
+                      inputMode="decimal"
+                      value={goalDraft}
+                      onChange={(event) => setGoalDraft(event.target.value)}
+                    />
+                  </label>
+                  <button type="submit" disabled={goalSaving}>
+                    {goalSaving ? "Salvando..." : "Salvar meta"}
+                  </button>
+                </form>
+              </div>
+
+              <div className="dash-sales-goal-grid">
+                <div>
+                  <span>Valor da meta</span>
+                  <strong><FinancialValue>{formatCurrency(goalResult.target)}</FinancialValue></strong>
+                </div>
+                <div>
+                  <span>Total já vendido</span>
+                  <strong><FinancialValue>{formatCurrency(goalResult.sold)}</FinancialValue></strong>
+                </div>
+                <div>
+                  <span>Percentual atingido</span>
+                  <strong>{goalResult.percentage.toLocaleString("pt-BR", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}%</strong>
+                </div>
+                <div>
+                  <span>{goalResult.achieved ? "Valor excedente" : "Valor que falta"}</span>
+                  <strong className={goalResult.achieved ? "dash-goal-achieved" : ""}>
+                    <FinancialValue>{formatCurrency(goalResult.achieved ? goalResult.exceeded : goalResult.remaining)}</FinancialValue>
+                  </strong>
+                </div>
+              </div>
+
+              <div
+                className="dash-sales-goal-progress"
+                role="progressbar"
+                aria-label={`Meta de vendas atingida em ${goalResult.percentage.toFixed(2)} por cento`}
+                aria-valuemin="0"
+                aria-valuemax={goalResult.target || 100}
+                aria-valuenow={Math.min(goalResult.sold, goalResult.target)}
+              >
+                <span
+                  className={goalResult.achieved ? "dash-sales-goal-progress-achieved" : ""}
+                  style={{ width: `${Math.min(goalResult.percentage, 100)}%` }}
+                />
+              </div>
+              {goalResult.achieved ? (
+                <p className="dash-sales-goal-status dash-sales-goal-status-achieved">
+                  Meta atingida · excedente de <FinancialValue>{formatCurrency(goalResult.exceeded)}</FinancialValue>
+                </p>
+              ) : (
+                <p className="dash-sales-goal-status">
+                  Faltam <FinancialValue>{formatCurrency(goalResult.remaining)}</FinancialValue> para atingir a meta.
+                </p>
+              )}
+              {pendingSales.length > 0 && (
+                <p className="dash-sales-goal-status">
+                  {pendingSales.length} venda(s) aguardando sincronização está(ão) incluída(s) sem repetir vendas já confirmadas.
+                </p>
+              )}
+              {goalNotice && <p className="dash-sales-goal-status" role="status">{goalNotice}</p>}
+            </section>
 
             <div className="dash-secondary">
               {secondaryMetrics.map(({ label, value }) =>

@@ -190,6 +190,149 @@
   font-size: 11px;
 }
 
+.dash-sales-goal {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid rgba(201, 162, 39, 0.45);
+  border-radius: 14px;
+  background: linear-gradient(135deg, #fffdf7, #fff);
+}
+
+.dash-sales-goal-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dash-sales-goal-heading > div {
+  display: grid;
+  gap: 3px;
+}
+
+.dash-sales-goal-heading > div > span {
+  color: #8a6a1f;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dash-sales-goal-heading h3 {
+  margin: 0;
+}
+
+.dash-sales-goal-editor {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dash-sales-goal-editor label {
+  display: grid;
+  gap: 4px;
+  color: var(--rc-muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dash-sales-goal-editor select,
+.dash-sales-goal-editor input {
+  min-height: 38px;
+  border: 1px solid var(--rc-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--rc-ink);
+  font: inherit;
+  font-weight: 700;
+}
+
+.dash-sales-goal-editor input {
+  width: 130px;
+  padding: 7px 9px;
+}
+
+.dash-sales-goal-editor button {
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--rc-navy-800);
+  color: #fff;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.dash-sales-goal-editor button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.dash-sales-goal-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dash-sales-goal-grid > div {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--rc-line);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.dash-sales-goal-grid span {
+  color: var(--rc-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.dash-sales-goal-grid strong {
+  font-size: 17px;
+}
+
+.dash-goal-achieved {
+  color: var(--rc-green);
+}
+
+.dash-sales-goal-progress {
+  height: 12px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e9edf3;
+}
+
+.dash-sales-goal-progress > span {
+  display: block;
+  height: 100%;
+  min-width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #c9a227, #8a6a1f);
+  transition: width 180ms ease;
+}
+
+.dash-sales-goal-progress > .dash-sales-goal-progress-achieved {
+  background: linear-gradient(90deg, #15803d, #22c55e);
+}
+
+.dash-sales-goal-status {
+  margin: 0;
+  color: var(--rc-muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.dash-sales-goal-status-achieved {
+  color: var(--rc-green);
+}
+
 .dash-purchase-detail {
   margin-top: 14px;
   padding: 16px;
@@ -362,6 +505,7 @@
   .dash-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .dash-chart-wide { grid-column: 1 / -1; }
   .dash-mini-column { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dash-sales-goal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 760px) {
@@ -376,6 +520,12 @@
 }
 
 @media (max-width: 480px) {
+  .dash-sales-goal-grid { grid-template-columns: minmax(0, 1fr); }
+  .dash-sales-goal-editor,
+  .dash-sales-goal-editor label,
+  .dash-sales-goal-editor input,
+  .dash-sales-goal-editor button { width: 100%; }
+  .dash-sales-goal-editor input { width: 100%; }
   .dash-purchase-detail-heading {
     flex-direction: column;
   }

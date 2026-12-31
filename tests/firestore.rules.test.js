@@ -33,6 +33,7 @@ import {
 } from "../src/services/supplierPayables.js";
 import { buildSupplierPayable } from "../src/domain/suppliers.js";
 import { correctExpenseTrip } from "../src/services/expenses.js";
+import { commitOfflineSale, prepareOfflineSale } from "../src/services/offlineSales.js";
 
 const PROJECT_ID = "demo-rc-manager-rules";
 const RULES_PATH = path.resolve(process.cwd(), "firestore.rules");
@@ -40,6 +41,31 @@ const USER_A = "uid-a";
 const USER_B = "uid-b";
 
 let testEnv;
+
+test("offline retry creates sale, stock and initial payment atomically once", async () => {
+  const db = testEnv.authenticatedContext(USER_A).firestore();
+  const entry = prepareOfflineSale({
+    id: "offline-sale", userId: USER_A,
+    client: { id: "client-1", name: "Cliente A" },
+    products: [{ id: "product-1", name: "Produto A", quantity: 5 }],
+    form: { clientId: "client-1", saleDate: "2026-09-30", dueDate: "2026-12-30",
+      tripCity: "", paymentMethod: "prazo", amountPaid: 10,
+      items: [{ productId: "product-1", quantity: 2, price: 20 }] },
+  });
+  await assertSucceeds(commitOfflineSale({ db, entry }));
+  await assertSucceeds(commitOfflineSale({ db, entry }));
+  assert.equal((await getDoc(doc(db, "users", USER_A, "products", "product-1"))).data().quantity, 3);
+  const saved = (await getDoc(doc(db, "users", USER_A, "sales", entry.id))).data();
+  assert.equal(saved.pendingAmount, 30);
+  assert.equal(saved.saleDate.toDate().toISOString(), "2026-09-30T15:00:00.000Z");
+  const payments = await getDocs(collection(db, "users", USER_A, "sales", entry.id, "payments"));
+  assert.equal(payments.size, 1);
+  assert.equal(payments.docs[0].data().value, 10);
+  const conflict = { ...entry, id: "offline-conflict", sale: { ...entry.sale, items: [{ ...entry.sale.items[0], quantity: 4 }] } };
+  await assert.rejects(commitOfflineSale({ db, entry: conflict }), /Conflito de estoque/);
+  assert.equal((await getDoc(doc(db, "users", USER_A, "sales", conflict.id))).exists(), false);
+  assert.equal((await getDoc(doc(db, "users", USER_A, "products", "product-1"))).data().quantity, 3);
+});
 
 async function seed() {
   await testEnv.withSecurityRulesDisabled(async (context) => {
@@ -1115,6 +1141,22 @@ test("sale updates preserve legacy and missing-trip references, payments and tri
   await assertSucceeds(updateDoc(ref(db, "sales", "sale-paid"), {
     dueDate: new Date("2026-12-02T12:00:00Z"), updatedAt: serverTimestamp(),
   }));
+  await assertSucceeds(updateDoc(ref(db, "sales", "sale-open"), {
+    agreedPaymentDate: "2026-11-20",
+    agreedPaymentNote: "Pediu para pagar dia 20",
+    updatedAt: serverTimestamp(),
+  }));
+  const scheduledSale = (await getDoc(ref(db, "sales", "sale-open"))).data();
+  assert.equal(scheduledSale.agreedPaymentDate, "2026-11-20");
+  assert.equal(scheduledSale.agreedPaymentNote, "Pediu para pagar dia 20");
+  await assertSucceeds(updateDoc(ref(db, "sales", "sale-open"), {
+    agreedPaymentDate: null,
+    agreedPaymentNote: "",
+    updatedAt: serverTimestamp(),
+  }));
+  const cancelledSale = (await getDoc(ref(db, "sales", "sale-open"))).data();
+  assert.equal(cancelledSale.agreedPaymentDate, null);
+  assert.equal(cancelledSale.agreedPaymentNote, "");
   const after = (await getDoc(ref(db, "sales", "sale-open"))).data();
   for (const field of ["tripId", "tripName", "tripCity", "clientId", "total", "amountPaid", "pendingAmount", "items"]) {
     assert.deepEqual(after[field], before[field]);

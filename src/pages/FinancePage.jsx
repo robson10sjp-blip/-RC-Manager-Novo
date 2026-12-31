@@ -22,14 +22,13 @@ import {
   updateDoc,
 } from "../firebase/firestoreAccess";
 import {
-  adjustLegacyClientDebt,
-  applyPaymentToSale,
   calculateConsolidatedReceivables,
   calculateTripFinancialSummary,
   isSaleOverdue,
   prepareSaleReceipt,
   reusePaymentOperation,
 } from "../domain/sales";
+import { recordSalePayment } from "../services/salePayments.js";
 import {
   buildTripOptions,
   getRecordTripId,
@@ -38,6 +37,7 @@ import {
 } from "../domain/tripIdentity.js";
 import {
   getSalePendingAmount,
+  groupAgreedCollectionSchedules,
   groupReceivablesByCity,
   summarizeReceivablesByDueDate,
 } from "../domain/financeReceivables";
@@ -56,7 +56,7 @@ import {
   summarizePayables,
   validatePayableSchedule,
 } from "../domain/payables";
-import { toDate } from "../utils/dates";
+import { toDate, toDateInputValue } from "../utils/dates";
 import { getExpenseCategoryLabel, isPersonalWithdrawal } from "../domain/expenses.js";
 import ReceiptViewer from "../components/receipts/ReceiptViewer.jsx";
 import FinancialValue from "../components/FinancialValue.jsx";
@@ -135,12 +135,36 @@ export default function FinancePage() {
   const [payingPayable, setPayingPayable] = useState(false);
   const [showPayablePaymentForm, setShowPayablePaymentForm] = useState(false);
   const [receivingSaleId, setReceivingSaleId] = useState(null);
+  const [editingCollectionScheduleSaleId, setEditingCollectionScheduleSaleId] =
+    useState(null);
+  const [collectionScheduleForm, setCollectionScheduleForm] = useState({
+    date: "",
+    note: "",
+  });
+  const [savingCollectionScheduleSaleId, setSavingCollectionScheduleSaleId] =
+    useState(null);
+  const [scheduleToday, setScheduleToday] = useState(() => new Date());
   const receivingSaleLock = useRef(false);
   const pendingPaymentOperation = useRef(null);
   const payableCreateOperation = useRef(null);
   const payablePaymentOperation = useRef(null);
   const payableCreateLock = useRef(false);
   const payablePaymentLock = useRef(false);
+
+  useEffect(() => {
+    const now = new Date();
+    const nextMidnight = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + 1
+    );
+    const timer = setTimeout(
+      () => setScheduleToday(new Date()),
+      Math.max(nextMidnight.getTime() - now.getTime(), 1)
+    );
+
+    return () => clearTimeout(timer);
+  }, [scheduleToday]);
 
   useEffect(() => {
     let unsubscribeClients = null;
@@ -179,6 +203,9 @@ export default function FinancePage() {
       setCheckSupplierFilter("all");
       setCheckAccountFilter("all");
       setCheckStatusFilter("all");
+      setEditingCollectionScheduleSaleId(null);
+      setCollectionScheduleForm({ date: "", note: "" });
+      setSavingCollectionScheduleSaleId(null);
       setExpenseForm({ ...emptyExpense, date: todayInput() });
       setPayableForm({ ...emptyPayable, purchaseDate: todayInput() });
       setPayableInstallments([]);
@@ -514,6 +541,10 @@ export default function FinancePage() {
     () => summarizeReceivablesByDueDate(selectedTripSales),
     [selectedTripSales]
   );
+  const agreedCollectionSchedules = useMemo(
+    () => groupAgreedCollectionSchedules(selectedTripSales, scheduleToday),
+    [selectedTripSales, scheduleToday]
+  );
 
   const receivablesByCity = useMemo(
     () =>
@@ -640,6 +671,14 @@ export default function FinancePage() {
     const date = toDate(value);
 
     return date ? date.toLocaleDateString("pt-BR") : "Data não informada";
+  }
+
+  function formatAgreedPaymentDate(value) {
+    const date = toDate(value);
+
+    return date
+      ? date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })
+      : "";
   }
 
   function normalizePhone(phone) {
@@ -1270,14 +1309,6 @@ export default function FinancePage() {
     try {
       setReceivingSaleId(sale.id);
 
-      const saleReference = doc(
-        db,
-        "users",
-        user.uid,
-        "sales",
-        sale.id
-      );
-
       const paymentsReference = collection(
         db,
         "users",
@@ -1293,104 +1324,13 @@ export default function FinancePage() {
         () => doc(paymentsReference).id
       );
       pendingPaymentOperation.current = paymentOperation;
-      const paymentReference = doc(
-        paymentsReference,
-        paymentOperation.id
-      );
 
-      const alreadyRecorded = await runTransaction(db, async (transaction) => {
-        const paymentSnapshot = await transaction.get(paymentReference);
-        if (paymentSnapshot.exists()) return true;
-
-        const saleSnapshot = await transaction.get(saleReference);
-
-        if (!saleSnapshot.exists()) {
-          throw new Error("Venda não encontrada.");
-        }
-
-        const savedSale = saleSnapshot.data();
-
-        const savedPaid = Number(savedSale.amountPaid || 0);
-        const savedPending = Number(savedSale.pendingAmount || 0);
-        let legacyClientReference = null;
-        let legacyClientData = null;
-
-        if (savedSale.balanceModel !== "per-sale") {
-          if (!savedSale.clientId) {
-            throw new Error(
-              "Esta compra antiga não está vinculada a um cliente. Concilie-a antes de registrar o recebimento."
-            );
-          }
-
-          legacyClientReference = doc(
-            db,
-            "users",
-            user.uid,
-            "clients",
-            savedSale.clientId
-          );
-          const legacyClientSnapshot = await transaction.get(
-            legacyClientReference
-          );
-
-          if (!legacyClientSnapshot.exists()) {
-            throw new Error(
-              "O cliente desta compra antiga não foi encontrado."
-            );
-          }
-
-          legacyClientData = legacyClientSnapshot.data();
-        }
-
-        if (receivedValue > savedPending) {
-          throw new Error(
-            `O saldo atual é ${formatCurrency(savedPending)}.`
-          );
-        }
-
-        const updatedBalance = applyPaymentToSale(
-          {
-            total: savedSale.total,
-            amountPaid: savedPaid,
-            pendingAmount: savedPending,
-          },
-          receivedValue
-        );
-
-        transaction.update(saleReference, {
-          ...updatedBalance,
-          updatedAt: serverTimestamp(),
-        });
-
-        if (legacyClientReference && legacyClientData) {
-          const updatedLegacyDebt = adjustLegacyClientDebt(
-            savedSale,
-            legacyClientData.totalDebt,
-            savedPending,
-            updatedBalance.pendingAmount
-          );
-
-          transaction.update(legacyClientReference, {
-            totalDebt: updatedLegacyDebt,
-            totalReceived:
-              Number(legacyClientData.totalReceived || 0) +
-              receivedValue,
-            status: updatedLegacyDebt === 0 ? "paid" : "partial",
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        transaction.set(paymentReference, {
-          operationId: paymentOperation.id,
-          saleId: sale.id,
-          clientId: sale.clientId || "",
-          value: receivedValue,
-          previousBalance: savedPending,
-          remainingBalance: updatedBalance.pendingAmount,
-          createdAt: serverTimestamp(),
-        });
-
-        return false;
+      const { alreadyRecorded } = await recordSalePayment({
+        db,
+        userId: user.uid,
+        saleId: sale.id,
+        amount: receivedValue,
+        operationId: paymentOperation.id,
       });
 
       pendingPaymentOperation.current = null;
@@ -1405,6 +1345,79 @@ export default function FinancePage() {
     } finally {
       receivingSaleLock.current = false;
       setReceivingSaleId(null);
+    }
+  }
+
+  function handleEditCollectionSchedule(sale) {
+    setCollectionScheduleForm({
+      date: toDateInputValue(sale.agreedPaymentDate) || toDateInputValue(new Date()),
+      note: sale.agreedPaymentNote || "",
+    });
+    setEditingCollectionScheduleSaleId(sale.id);
+  }
+
+  function cancelCollectionScheduleEdit() {
+    setEditingCollectionScheduleSaleId(null);
+    setCollectionScheduleForm({ date: "", note: "" });
+  }
+
+  async function handleCollectionScheduleSubmit(event, sale) {
+    event.preventDefault();
+    const user = auth.currentUser;
+
+    if (!user) {
+      alert("Você precisa entrar novamente no sistema.");
+      return;
+    }
+
+    const selectedDate = new Date(`${collectionScheduleForm.date}T12:00:00`);
+    if (
+      Number.isNaN(selectedDate.getTime()) ||
+      toDateInputValue(selectedDate) !== collectionScheduleForm.date
+    ) {
+      alert("Informe uma data válida para a cobrança combinada.");
+      return;
+    }
+
+    try {
+      setSavingCollectionScheduleSaleId(sale.id);
+      await updateDoc(doc(db, "users", user.uid, "sales", sale.id), {
+        agreedPaymentDate: collectionScheduleForm.date,
+        agreedPaymentNote: collectionScheduleForm.note.trim(),
+        updatedAt: serverTimestamp(),
+      });
+      cancelCollectionScheduleEdit();
+    } catch (error) {
+      console.error("Erro ao salvar data combinada da cobrança:", error);
+      alert(`Não foi possível salvar o agendamento: ${error.message}`);
+    } finally {
+      setSavingCollectionScheduleSaleId(null);
+    }
+  }
+
+  async function handleCancelCollectionSchedule(sale) {
+    const user = auth.currentUser;
+    if (!user) {
+      alert("Você precisa entrar novamente no sistema.");
+      return;
+    }
+    if (!window.confirm("Deseja cancelar a data combinada desta compra?")) return;
+
+    try {
+      setSavingCollectionScheduleSaleId(sale.id);
+      await updateDoc(doc(db, "users", user.uid, "sales", sale.id), {
+        agreedPaymentDate: null,
+        agreedPaymentNote: "",
+        updatedAt: serverTimestamp(),
+      });
+      if (editingCollectionScheduleSaleId === sale.id) {
+        cancelCollectionScheduleEdit();
+      }
+    } catch (error) {
+      console.error("Erro ao cancelar data combinada da cobrança:", error);
+      alert(`Não foi possível cancelar o agendamento: ${error.message}`);
+    } finally {
+      setSavingCollectionScheduleSaleId(null);
     }
   }
 
@@ -1682,6 +1695,52 @@ Qualquer dúvida estou à disposição. Obrigado!`;
           ))}
         </div>
 
+        <section className="fin-schedule-section" aria-label="Cobranças combinadas">
+          <div className="fin-city-heading">
+            <div>
+              <h3>Datas combinadas</h3>
+              <p>
+                Agendamentos por compra. Registrar uma data não baixa o saldo;
+                use “Receber nesta compra” quando o pagamento acontecer.
+              </p>
+            </div>
+          </div>
+          <div className="fin-schedule-grid">
+            {[
+              { key: "today", label: "Hoje" },
+              { key: "upcoming", label: "Próximas" },
+              { key: "overdue", label: "Atrasadas" },
+            ].map(({ key, label }) => (
+              <section className={`fin-schedule-group fin-schedule-${key}`} key={key}>
+                <h4>{label} <span>({agreedCollectionSchedules[key].length})</span></h4>
+                {agreedCollectionSchedules[key].length === 0 ? (
+                  <p className="fin-city-empty">Nenhuma compra nesta lista.</p>
+                ) : (
+                  <div className="fin-schedule-list">
+                    {agreedCollectionSchedules[key].map((sale) => (
+                      <article className="fin-schedule-card" key={sale.id}>
+                        <strong>{sale.clientName || clientMap.get(sale.clientId)?.name || "Cliente não informado"}</strong>
+                        <span>Compra #{sale.id}</span>
+                        <span>
+                          Cobrança combinada para{" "}
+                          {formatAgreedPaymentDate(sale.agreedPaymentDate)}
+                        </span>
+                        {sale.agreedPaymentNote && (
+                          <p>{sale.agreedPaymentNote}</p>
+                        )}
+                        <b>
+                          Saldo restante:{" "}
+                          <FinancialValue>{formatCurrency(sale.pendingAmount)}</FinancialValue>
+                        </b>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ))}
+          </div>
+        </section>
+
         <div className="fin-city-section">
           <div className="fin-city-heading">
             <div>
@@ -1768,6 +1827,9 @@ Qualquer dúvida estou à disposição. Obrigado!`;
                             openSale.dataCobranca ||
                             openSale.dataVencimento
                         );
+                        const agreedPaymentDate = toDate(
+                          openSale.agreedPaymentDate
+                        );
 
                         return (
                           <div className="fin-city-sale" key={openSale.id}>
@@ -1777,6 +1839,12 @@ Qualquer dúvida estou à disposição. Obrigado!`;
                                 ? `Vencimento ${formatDate(dueDate)}`
                                 : "Vencimento não informado"}
                             </span>
+                            {agreedPaymentDate && (
+                              <span className="fin-agreed-date">
+                                Cobrança combinada para{" "}
+                                {formatAgreedPaymentDate(agreedPaymentDate)}
+                              </span>
+                            )}
                             <span>
                               Recebido <FinancialValue>{formatCurrency(
                                 openSale.amountPaid || openSale.received
@@ -1787,6 +1855,89 @@ Qualquer dúvida estou à disposição. Obrigado!`;
                                 getSalePendingAmount(openSale)
                               )}</FinancialValue>
                             </strong>
+                            {openSale.agreedPaymentNote && (
+                              <span className="fin-agreed-note">
+                                Observação: {openSale.agreedPaymentNote}
+                              </span>
+                            )}
+                            <div className="fin-schedule-actions">
+                              <button
+                                type="button"
+                                className="fin-schedule-trigger"
+                                onClick={() => handleEditCollectionSchedule(openSale)}
+                                disabled={savingCollectionScheduleSaleId === openSale.id}
+                              >
+                                {agreedPaymentDate
+                                  ? "Editar agendamento"
+                                  : "Combinar nova data"}
+                              </button>
+                              {agreedPaymentDate && (
+                                <button
+                                  type="button"
+                                  className="fin-schedule-cancel"
+                                  onClick={() => handleCancelCollectionSchedule(openSale)}
+                                  disabled={savingCollectionScheduleSaleId === openSale.id}
+                                >
+                                  Cancelar agendamento
+                                </button>
+                              )}
+                            </div>
+                            {editingCollectionScheduleSaleId === openSale.id && (
+                              <form
+                                className="fin-schedule-form"
+                                onSubmit={(event) =>
+                                  handleCollectionScheduleSubmit(event, openSale)
+                                }
+                              >
+                                <label>
+                                  Dia combinado
+                                  <input
+                                    type="date"
+                                    value={collectionScheduleForm.date}
+                                    onChange={(event) =>
+                                      setCollectionScheduleForm((current) => ({
+                                        ...current,
+                                        date: event.target.value,
+                                      }))
+                                    }
+                                    required
+                                  />
+                                </label>
+                                <label>
+                                  Observação (opcional)
+                                  <textarea
+                                    value={collectionScheduleForm.note}
+                                    onChange={(event) =>
+                                      setCollectionScheduleForm((current) => ({
+                                        ...current,
+                                        note: event.target.value,
+                                      }))
+                                    }
+                                    maxLength={300}
+                                    rows={2}
+                                    placeholder="Ex.: Pediu para pagar dia 20"
+                                  />
+                                </label>
+                                <div className="fin-schedule-actions">
+                                  <button
+                                    type="submit"
+                                    disabled={savingCollectionScheduleSaleId === openSale.id}
+                                  >
+                                    {savingCollectionScheduleSaleId === openSale.id
+                                      ? "Salvando..."
+                                      : "Salvar data"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="fin-schedule-cancel"
+                                    onClick={cancelCollectionScheduleEdit}
+                                    disabled={savingCollectionScheduleSaleId === openSale.id}
+                                  >
+                                    Fechar
+                                  </button>
+                                </div>
+                              </form>
+                            )}
                           </div>
                         );
                       })}
@@ -2439,6 +2590,9 @@ Qualquer dúvida estou à disposição. Obrigado!`;
                             openSale.collectionDate ||
                             openSale.dataCobranca
                         );
+                        const agreedPaymentDate = toDate(
+                          openSale.agreedPaymentDate
+                        );
                         const isOverdue = isSaleOverdue(
                           dueDate,
                           openSale.pendingAmount
@@ -2473,6 +2627,17 @@ Qualquer dúvida estou à disposição. Obrigado!`;
                                 <span style={styles.overdueBadge}>Vencida</span>
                               )}
                             </div>
+                            {agreedPaymentDate && (
+                              <p className="fin-agreed-date">
+                                Cobrança combinada para{" "}
+                                {formatAgreedPaymentDate(agreedPaymentDate)}
+                              </p>
+                            )}
+                            {openSale.agreedPaymentNote && (
+                              <p className="fin-agreed-note">
+                                Observação: {openSale.agreedPaymentNote}
+                              </p>
+                            )}
 
                             <div style={styles.saleDebtValues}>
                               <span>
@@ -2498,12 +2663,90 @@ Qualquer dúvida estou à disposição. Obrigado!`;
 
                               <button
                                 type="button"
+                                className="fin-schedule-trigger"
+                                onClick={() => handleEditCollectionSchedule(openSale)}
+                                disabled={savingCollectionScheduleSaleId === openSale.id}
+                              >
+                                {agreedPaymentDate
+                                  ? "Editar agendamento"
+                                  : "Combinar nova data"}
+                              </button>
+
+                              {agreedPaymentDate && (
+                                <button
+                                  type="button"
+                                  className="fin-schedule-cancel"
+                                  onClick={() => handleCancelCollectionSchedule(openSale)}
+                                  disabled={savingCollectionScheduleSaleId === openSale.id}
+                                >
+                                  Cancelar agendamento
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
                                 onClick={() => handleReceipt(openSale)}
                                 style={styles.receiptButton}
                               >
                                 📄 Recibo
                               </button>
                             </div>
+                            {editingCollectionScheduleSaleId === openSale.id && (
+                              <form
+                                className="fin-schedule-form"
+                                onSubmit={(event) =>
+                                  handleCollectionScheduleSubmit(event, openSale)
+                                }
+                              >
+                                <label>
+                                  Dia combinado
+                                  <input
+                                    type="date"
+                                    value={collectionScheduleForm.date}
+                                    onChange={(event) =>
+                                      setCollectionScheduleForm((current) => ({
+                                        ...current,
+                                        date: event.target.value,
+                                      }))
+                                    }
+                                    required
+                                  />
+                                </label>
+                                <label>
+                                  Observação (opcional)
+                                  <textarea
+                                    value={collectionScheduleForm.note}
+                                    onChange={(event) =>
+                                      setCollectionScheduleForm((current) => ({
+                                        ...current,
+                                        note: event.target.value,
+                                      }))
+                                    }
+                                    maxLength={300}
+                                    rows={2}
+                                    placeholder="Ex.: Pediu para pagar dia 20"
+                                  />
+                                </label>
+                                <div className="fin-schedule-actions">
+                                  <button
+                                    type="submit"
+                                    disabled={savingCollectionScheduleSaleId === openSale.id}
+                                  >
+                                    {savingCollectionScheduleSaleId === openSale.id
+                                      ? "Salvando..."
+                                      : "Salvar data"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="fin-schedule-cancel"
+                                    onClick={cancelCollectionScheduleEdit}
+                                    disabled={savingCollectionScheduleSaleId === openSale.id}
+                                  >
+                                    Fechar
+                                  </button>
+                                </div>
+                              </form>
+                            )}
                           </article>
                         );
                       })}

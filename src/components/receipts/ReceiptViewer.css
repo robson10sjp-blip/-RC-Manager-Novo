@@ -33,16 +33,6 @@
   border-bottom: 1px solid #e5e7eb;
 }
 
-.receipt-viewer-header div {
-  display: grid;
-  gap: 3px;
-}
-
-.receipt-viewer-header span {
-  color: #64748b;
-  font-size: 12px;
-}
-
 .receipt-viewer-header button,
 .receipt-viewer-actions button {
   min-height: 40px;
@@ -56,10 +46,23 @@
   cursor: pointer;
 }
 
-.receipt-viewer-actions button:nth-child(n + 3) {
-  border-color: #c9a227;
-  background: #0b1b33;
-  color: #fff;
+.receipt-viewer-header .receipt-viewer-close {
+  display: grid;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #0b1b33;
+  font-size: 30px;
+  line-height: 1;
+}
+
+.receipt-viewer-header .receipt-viewer-close:hover {
+  background: #f1f5f9;
 }
 
 .receipt-viewer-actions button:disabled {
@@ -78,6 +81,14 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   border-top: 1px solid #e5e7eb;
+}
+
+.receipt-viewer-actions-image-only {
+  justify-content: stretch;
+}
+
+.receipt-viewer-actions-image-only > .rcp-image-action {
+  width: 100%;
 }
 
 .receipt-viewer-notice {

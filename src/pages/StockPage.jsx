@@ -23,6 +23,7 @@ import {
 } from "react-icons/lu";
 
 import { auth, db } from "../firebase/config";
+import { useOfflineProducts } from "../context/offlineSales.js";
 import { runTransaction, updateDoc } from "../firebase/firestoreAccess";
 import { isFirestoreReadOnly } from "../firebase/writePolicy";
 import {
@@ -34,12 +35,22 @@ import {
   summarizeStockSales,
 } from "../domain/stock";
 import { toDate } from "../utils/dates";
+import jsPDF from "jspdf";
+import {
+  buildIntelligentRestock,
+  buildPurchasePlanItems,
+  getRecordDate,
+  getTripName,
+  rankIntelligentRestock,
+} from "../domain/intelligentRestock";
+import PurchaseRestock from "../components/PurchaseRestock";
 import "./StockPremium.css";
 
 export default function StockPage() {
   const navigation = usePageSection();
   const activeSection = navigation.active;
-  const [products, setProducts] = useState([]);
+  const [loadedProducts, setProducts] = useState([]);
+  const products = useOfflineProducts(loadedProducts);
   const [sales, setSales] = useState([]);
   const [movements, setMovements] = useState([]);
   const location = useLocation();
@@ -47,6 +58,8 @@ export default function StockPage() {
     () => String(location.state?.search || "")
   );
   const [loading, setLoading] = useState(true);
+  const [purchaseDataReady, setPurchaseDataReady] = useState(false);
+  const [purchaseDataError, setPurchaseDataError] = useState("");
   const [adjustingId, setAdjustingId] = useState(null);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [stockFilter, setStockFilter] = useState("all");
@@ -55,6 +68,12 @@ export default function StockPage() {
   const [planningProductId, setPlanningProductId] = useState("");
   const [planningQuantity, setPlanningQuantity] = useState("1");
   const [tripPlan, setTripPlan] = useState([]);
+  const [reportCategory, setReportCategory] = useState("all");
+  const [reportSize, setReportSize] = useState("all");
+  const [reportBrand, setReportBrand] = useState("all");
+  const [reportTrip, setReportTrip] = useState("all");
+  const [reportStart, setReportStart] = useState("");
+  const [reportEnd, setReportEnd] = useState("");
   const readOnly = isFirestoreReadOnly();
 
   useEffect(() => {
@@ -63,6 +82,9 @@ export default function StockPage() {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
       unsubscribeCollections.forEach((unsubscribe) => unsubscribe());
       unsubscribeCollections = [];
+      setPurchaseDataReady(false);
+      setPurchaseDataError("");
+      const readySources = new Set();
 
       if (!user) {
         setProducts([]);
@@ -80,6 +102,7 @@ export default function StockPage() {
       unsubscribeCollections = sources.map(([collectionName, setter, label]) =>
         onSnapshot(
           collection(db, "users", user.uid, collectionName),
+          { includeMetadataChanges: true },
           (snapshot) => {
             setter(
               snapshot.docs.map((document) => ({
@@ -88,9 +111,12 @@ export default function StockPage() {
               }))
             );
             if (collectionName === "products") setLoading(false);
+            if (!snapshot.metadata.fromCache) readySources.add(collectionName);
+            if (readySources.size === sources.length) setPurchaseDataReady(true);
           },
           (error) => {
             console.error(`Erro ao carregar ${label}:`, error);
+            setPurchaseDataError(`Não foi possível carregar ${label}: ${error.message}`);
             alert(`Erro ao carregar ${label}: ${error.message}`);
             if (collectionName === "products") setLoading(false);
           }
@@ -199,6 +225,48 @@ export default function StockPage() {
     [products]
   );
 
+  const reportTrips = useMemo(() => {
+    const names = new Set();
+    [...sales, ...movements].forEach((record) => {
+      const trip = getTripName(record);
+      if (trip) names.add(trip);
+    });
+    return [...names].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [sales, movements]);
+
+  const reportRows = useMemo(() => {
+    const start = reportStart ? new Date(`${reportStart}T00:00:00`) : null;
+    const end = reportEnd ? new Date(`${reportEnd}T23:59:59`) : null;
+    const inPeriod = (record) => {
+      const date = getRecordDate(record);
+      if (!start && !end) return true;
+      if (!date) return false;
+      return (!start || date >= start) && (!end || date <= end);
+    };
+    const inTrip = (record) => reportTrip === "all" || getTripName(record) === reportTrip;
+    const filteredSales = sales.filter((sale) => inPeriod(sale) && inTrip(sale));
+    const filteredMovements = movements.filter((movement) => inPeriod(movement) && inTrip(movement));
+    const rows = buildIntelligentRestock({
+      products,
+      sales: filteredSales,
+      movements: filteredMovements,
+    });
+    const suggestions = new Map(buildPurchasePlanItems({ products, sales: filteredSales, movements: filteredMovements }).map(item => [item.productId, item]));
+    return rows.map(row => {
+      const item = suggestions.get(row.id);
+      return { ...row, suggestedQuantity: item?.planned || 0, priority: item?.priority || (row.soldQuantity ? "Normal" : "Baixa"), status: item ? (item.priority === "Urgente" ? "Reposição urgente" : "Necessita reposição") : (row.soldQuantity ? "Estoque suficiente" : "Pouca saída") };
+    }).filter((row) =>
+      (reportCategory === "all" || row.category === reportCategory) &&
+      (reportSize === "all" || row.size === reportSize) &&
+      (reportBrand === "all" || row.brand === reportBrand)
+    );
+  }, [products, sales, movements, reportCategory, reportSize, reportBrand, reportTrip, reportStart, reportEnd]);
+
+  const reportRanking = useMemo(() => rankIntelligentRestock(reportRows), [reportRows]);
+  const reportCategories = useMemo(() => [...new Set(products.map((product) => String(product.category || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [products]);
+  const reportSizes = useMemo(() => [...new Set(products.map((product) => String(product.size || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [products]);
+  const reportBrands = useMemo(() => [...new Set(products.map((product) => String(product.brand || product.marca || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")), [products]);
+
   const plannedItems = useMemo(
     () =>
       tripPlan.map((item) => ({
@@ -225,12 +293,18 @@ export default function StockPage() {
   );
 
   const sections = [
-    { id: "list", label: "Produtos em estoque" },
-    { id: "reposição", label: "Reposição" },
+    { id: "list", label: "Estoque atual" },
+    { id: "compras", label: "Minha compra" },
+    { id: "relatórios", label: "Relatórios" },
+    { id: "mais", label: "Mais ferramentas" },
+  ];
+  const advancedSections = [
+    { id: "reposição", label: "Limites de reposição" },
     { id: "histórico", label: "Movimentações" },
     { id: "análise", label: "Análise de vendas" },
-    { id: "viagens", label: "Planejamento" },
+    { id: "viagens", label: "Planejamento da viagem" },
   ];
+  const showAdvanced = activeSection === "mais" || advancedSections.some(section => section.id === activeSection);
 
   function addPlannedItem() {
     const product = products.find((item) => item.id === planningProductId);
@@ -351,6 +425,66 @@ export default function StockPage() {
       console.error("Erro ao configurar reposição:", error);
       alert(`Erro ao configurar reposição: ${error.message}`);
     }
+  }
+
+  function exportIntelligentRestockExcel() {
+    const escape = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const headers = ["Mercadoria", "Código", "Categoria", "Marca", "Tamanho", "Qtd. inicial", "Reposições", "Total vendido", "Estoque atual", "% saída", "Sugestão", "Prioridade", "Status"];
+    const rows = reportRows.map((row) => [
+      row.name || "Produto sem nome", row.code || "", row.category || "", row.brand || "", row.size || "",
+      row.initialKnown ? row.initialQuantity : "Não informado", row.replenishmentQuantity, row.soldQuantity,
+      row.currentQuantity, row.exitPercent === null ? "Não informado" : `${row.exitPercent.toFixed(1)}%`,
+      row.suggestedQuantity, row.priority, row.status,
+    ]);
+    const table = [headers, ...rows].map((row) =>
+      `<Row>${row.map((cell) => `<Cell><Data ss:Type="String">${escape(cell)}</Data></Cell>`).join("")}</Row>`
+    ).join("");
+    const purchaseHeaders = ["Mercadoria", "Código", "Tamanho", "Quantidade sugerida", "Prioridade"];
+    const purchaseRows = reportRows.filter((row) => row.suggestedQuantity > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, "pt-BR") || a.size.localeCompare(b.size, "pt-BR"))
+      .map((row) => [row.name || "Produto sem nome", row.code || "", row.size || "Não informado", row.suggestedQuantity, row.priority]);
+    const purchaseTable = [purchaseHeaders, ...purchaseRows].map((row) =>
+      `<Row>${row.map((cell) => `<Cell><Data ss:Type="String">${escape(cell)}</Data></Cell>`).join("")}</Row>`
+    ).join("");
+    const xml = `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Reposicao inteligente"><Table>${table}</Table></Worksheet><Worksheet ss:Name="Lista de compras"><Table>${purchaseTable}</Table></Worksheet></Workbook>`;
+    const url = URL.createObjectURL(new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "reposicao-inteligente.xls";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function exportIntelligentRestockPdf() {
+    const pdf = new jsPDF({ orientation: "landscape" });
+    pdf.setFontSize(16);
+    pdf.text("Reposicao Inteligente de Estoque", 14, 16);
+    pdf.setFontSize(8);
+    let y = 25;
+    reportRows.forEach((row, index) => {
+      if (y > 185) {
+        pdf.addPage();
+        y = 15;
+      }
+      const initial = row.initialKnown ? row.initialQuantity : "não informado";
+      const exit = row.exitPercent === null ? "não informado" : `${row.exitPercent.toFixed(1)}%`;
+      pdf.text(`${index + 1}. ${row.name || "Produto"} (${row.code || "sem código"}) | ${row.category || "-"} | ${row.brand || "-"} | Tam. ${row.size || "-"}`, 14, y);
+      pdf.text(`Inicial: ${initial} | Reposições: ${row.replenishmentQuantity} | Vendido: ${row.soldQuantity} | Atual: ${row.currentQuantity} | Saída: ${exit} | Comprar: ${row.suggestedQuantity} | ${row.status}`, 14, y + 4);
+      y += 10;
+    });
+    pdf.addPage();
+    pdf.setFontSize(14);
+    pdf.text("Lista de compras", 14, 16);
+    pdf.setFontSize(8);
+    y = 25;
+    reportRows.filter((row) => row.suggestedQuantity > 0)
+      .sort((a, b) => (a.name || "").localeCompare(b.name || "", "pt-BR") || (a.size || "").localeCompare(b.size || "", "pt-BR"))
+      .forEach((row) => {
+        if (y > 185) { pdf.addPage(); y = 15; }
+        pdf.text(`${row.name || "Produto"} (${row.code || "sem código"}) - Tam. ${row.size || "não informado"} - Comprar: ${row.suggestedQuantity} - ${row.priority}`, 14, y);
+        y += 7;
+      });
+    pdf.save("reposicao-inteligente.pdf");
   }
 
   function formatDate(value) {
@@ -521,10 +655,13 @@ export default function StockPage() {
       <PageHeader
         icon={LuBoxes}
         title="Estoque"
-        description="Acompanhe disponibilidade, vendas reais e necessidade de reposição."
+        description="Confira o estoque atual, prepare suas compras e acompanhe as saídas."
       />
 
-      <PageSectionNav navigation={navigation} label="Estoque" items={sections} />
+      <PageSectionNav navigation={{ ...navigation, active: showAdvanced ? "mais" : activeSection }} label="Estoque" items={sections} />
+      {showAdvanced && <section className="st-stock-tools" aria-label="Ferramentas adicionais">
+        {advancedSections.map(section => <button key={section.id} type="button" aria-pressed={activeSection === section.id} className={activeSection === section.id ? "st-tool-active" : ""} onClick={() => navigation.select(section.id)}>{section.label}</button>)}
+      </section>}
       <div className="page-section-panel" hidden={activeSection !== "list"}>
       <section className="st-summary-grid">
         {[
@@ -777,6 +914,55 @@ export default function StockPage() {
       </section>
       </div>
       <section className="st-panels page-section-panel" hidden={activeSection === "list"}>
+        <article className="st-panel page-section-panel" hidden={activeSection !== "compras"}>
+          <PurchaseRestock products={products} sales={sales} movements={movements} dataReady={purchaseDataReady} dataError={purchaseDataError} isActive={activeSection === "compras"} />
+        </article>
+
+        <article className="st-panel page-section-panel" hidden={activeSection !== "relatórios"}>
+          <div className="st-report-actions">
+            <h2>Reposição Inteligente de Estoque</h2>
+            <div>
+              <button type="button" className="st-action-button" onClick={exportIntelligentRestockPdf}>Gerar PDF</button>
+              <button type="button" className="st-action-button" onClick={exportIntelligentRestockExcel}>Exportar Excel</button>
+            </div>
+          </div>
+          <p className="st-muted">Cálculos exclusivamente sobre registros existentes. Quantidade inicial não registrada é sinalizada como não informada e não é estimada.</p>
+          <div className="st-plan-form">
+            <label>Categoria<select value={reportCategory} onChange={(event) => setReportCategory(event.target.value)}><option value="all">Todas</option>{reportCategories.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>Tamanho<select value={reportSize} onChange={(event) => setReportSize(event.target.value)}><option value="all">Todos</option>{reportSizes.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>Marca<select value={reportBrand} onChange={(event) => setReportBrand(event.target.value)}><option value="all">Todas</option>{reportBrands.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>Viagem<select value={reportTrip} onChange={(event) => setReportTrip(event.target.value)}><option value="all">Todas</option>{reportTrips.map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+            <label>Período inicial<input type="date" value={reportStart} onChange={(event) => setReportStart(event.target.value)} /></label>
+            <label>Período final<input type="date" value={reportEnd} onChange={(event) => setReportEnd(event.target.value)} /></label>
+          </div>
+          <div className="st-report-grid">
+            <div><h3>Produtos mais vendidos</h3>{reportRanking.products.slice(0, 5).map((row) => <p key={row.id}>{row.name}<strong>{row.soldQuantity} un.</strong></p>)}</div>
+            <div><h3>Tamanhos mais vendidos</h3>{reportRanking.sizes.slice(0, 8).map((row) => <p key={row.size}>Tam. {row.size}<strong>{row.soldQuantity} un.</strong></p>)}</div>
+          </div>
+          {reportRows.length ? (
+            <div className="st-table-wrap">
+              <table className="st-table">
+                <thead><tr><th>Mercadoria</th><th>Categoria / Marca / Tam.</th><th>Inicial</th><th>Reposições</th><th>Vendida</th><th>Atual</th><th>% saída</th><th>Comprar</th><th>Prioridade</th></tr></thead>
+                <tbody>
+                  {reportRows.map((row) => (
+                    <tr key={row.id} className={row.status === "Reposição urgente" ? "st-restock-urgent" : row.status === "Necessita reposição" ? "st-restock-needed" : row.status === "Estoque suficiente" ? "st-restock-ok" : "st-restock-low"}>
+                      <td>{row.name || "Produto sem nome"}<small>{row.code || "Sem código"}</small></td>
+                      <td>{row.category || "—"} · {row.brand || "Marca não informada"} · {row.size || "Tam. não informado"}</td>
+                      <td>{row.initialKnown ? row.initialQuantity : "Não informado"}</td>
+                      <td>{row.replenishmentQuantity}</td>
+                      <td>{row.soldQuantity}</td>
+                      <td>{row.currentQuantity}</td>
+                      <td>{row.exitPercent === null ? "Não informado" : `${row.exitPercent.toFixed(1)}%`}</td>
+                      <td>{row.suggestedQuantity}</td>
+                      <td>{row.priority}<small>{row.status}</small></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <p className="st-muted">Nenhum produto corresponde aos filtros selecionados.</p>}
+        </article>
+
         <article className="st-panel page-section-panel" hidden={activeSection !== "reposição"}>
           <h2>Lista de reposição</h2>
           <p className="st-muted">Sugestões calculadas pelos limites configurados em cada produto. O custo é estimado pelo custo unitário cadastrado.</p>

@@ -54,6 +54,46 @@ function getSaleDueDate(sale) {
   );
 }
 
+export function groupAgreedCollectionSchedules(sales = [], today = new Date()) {
+  const startOfToday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate()
+  );
+  const tomorrow = new Date(startOfToday);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const groups = { overdue: [], today: [], upcoming: [] };
+
+  for (const sale of sales) {
+    const pending = getSalePendingAmount(sale);
+    const agreedDate = toDate(sale.agreedPaymentDate);
+    if (pending <= 0 || !agreedDate) continue;
+
+    const agreedDay = new Date(
+      agreedDate.getFullYear(),
+      agreedDate.getMonth(),
+      agreedDate.getDate()
+    );
+    const group =
+      agreedDay < startOfToday
+        ? groups.overdue
+        : agreedDay < tomorrow
+          ? groups.today
+          : groups.upcoming;
+
+    group.push({ ...sale, pendingAmount: pending, agreedPaymentDate: agreedDay });
+  }
+
+  for (const group of Object.values(groups)) {
+    group.sort(
+      (first, second) =>
+        first.agreedPaymentDate.getTime() - second.agreedPaymentDate.getTime()
+    );
+  }
+
+  return groups;
+}
+
 export function summarizeReceivablesByDueDate(sales = [], today = new Date()) {
   const startOfToday = new Date(
     today.getFullYear(),

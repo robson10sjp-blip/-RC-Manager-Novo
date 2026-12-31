@@ -3,9 +3,65 @@ import test from "node:test";
 
 import {
   getSalePendingAmount,
+  groupAgreedCollectionSchedules,
   groupReceivablesByCity,
   summarizeReceivablesByDueDate,
 } from "./financeReceivables.js";
+
+test("groups agreed collection dates and uses each sale's remaining balance", () => {
+  const today = new Date(2026, 9, 18, 15);
+  const groups = groupAgreedCollectionSchedules(
+    [
+      {
+        id: "overdue",
+        agreedPaymentDate: "2026-10-17",
+        total: 100,
+        amountPaid: 25,
+        pendingAmount: 90,
+      },
+      {
+        id: "today",
+        agreedPaymentDate: "2026-10-18",
+        pendingAmount: 50,
+      },
+      {
+        id: "upcoming-later",
+        dueDate: "2026-10-10",
+        agreedPaymentDate: "2026-11-20",
+        total: 100,
+        amountPaid: 30,
+      },
+      {
+        id: "upcoming-sooner",
+        agreedPaymentDate: "2026-10-19",
+        total: 70,
+        amountPaid: 20,
+      },
+      {
+        id: "paid",
+        agreedPaymentDate: "2026-10-18",
+        total: 50,
+        amountPaid: 50,
+      },
+      { id: "without-date", total: 50, amountPaid: 10 },
+    ],
+    today
+  );
+
+  assert.deepEqual(groups.overdue.map(({ id, pendingAmount }) => [id, pendingAmount]), [
+    ["overdue", 75],
+  ]);
+  assert.deepEqual(groups.today.map(({ id, pendingAmount }) => [id, pendingAmount]), [
+    ["today", 50],
+  ]);
+  assert.deepEqual(
+    groups.upcoming.map(({ id, pendingAmount }) => [id, pendingAmount]),
+    [
+      ["upcoming-sooner", 50],
+      ["upcoming-later", 70],
+    ]
+  );
+});
 
 test("groups due receivables into non-overlapping date windows using remaining balances", () => {
   const today = new Date(2026, 9, 18, 15);

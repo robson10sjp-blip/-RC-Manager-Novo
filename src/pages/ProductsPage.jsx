@@ -27,6 +27,7 @@ import {
 
 import { auth, db } from "../firebase/config";
 import { formatProductName } from "../domain/productName.js";
+import { useOfflineProducts } from "../context/offlineSales.js";
 import {
   addDoc,
   deleteDoc,
@@ -79,7 +80,8 @@ function getStockStatus(quantityValue) {
 }
 
 export default function ProductsPage() {
-  const [products, setProducts] = useState([]);
+  const [loadedProducts, setProducts] = useState([]);
+  const products = useOfflineProducts(loadedProducts);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
   const [searchText, setSearchText] = useState("");
@@ -375,7 +377,7 @@ export default function ProductsPage() {
       color: product.color || "",
       costPrice: String(product.costPrice ?? ""),
       salePrice: String(product.salePrice ?? ""),
-      quantity: String(product.quantity ?? ""),
+      quantity: String(loadedProducts.find((item) => item.id === product.id)?.quantity ?? ""),
     });
   }
 
