@@ -96,7 +96,7 @@ export default function RafflePage() {
   return (
     <div className="rf-page">
       <PageHeader icon={LuGift} title="Sorteios RC" description="Um número por nova venda, com resultado separado por cidade." />
-      <section className="rf-prize"><span>PRÊMIO POR CIDADE</span><strong>R$ 500,00</strong><small>Somente vendas novas após a ativação da respectiva cidade.</small></section>
+      <section className="rf-prize"><span>PRÊMIO NO VALOR DE</span><strong>R$ 500,00</strong><small>Somente vendas novas após a ativação da respectiva cidade.</small></section>
       <section className="rf-panel">
         <h2>Cidade</h2>
         <div className="rf-cities">{RAFFLE_CITIES.map((item) => <button type="button" key={item.key} className={cityKey===item.key?"rf-selected":""} onClick={()=>{setCityKey(item.key);setError("");}} disabled={busy}>{item.label}</button>)}</div>

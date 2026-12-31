@@ -16,7 +16,7 @@ export function raffleTicketForSale(entry, campaign) {
   const city = raffleCity(entry.sale.tripCity);
   const start = campaign?.startedAt?.toMillis?.() ?? new Date(campaign?.startedAt || 0).getTime();
   const created = new Date(entry.createdAt).getTime();
-  if (!city || campaign?.status !== "open" || !Number.isFinite(created) || !Number.isFinite(start) || created < start) return null;
+  if (!city || campaign?.status !== "open" || !Number.isFinite(created) || !Number.isFinite(start) || !campaign?.startedAt || created < start) return null;
   const number = campaign.nextNumber;
   if (!Number.isSafeInteger(number) || number < 1 || number > 999999) throw new Error("Numeração do sorteio inválida ou esgotada.");
   return { raffleCityKey: city.key, raffleCity: city.label, raffleNumber: number };
