@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_CLIENT_DDD,
+  splitClientPhone,
+  composeClientPhone,
+  formatClientDdd,
+  formatLocalPhone,
   displayCpf,
   displayPhone,
   formatCpf,
@@ -55,4 +60,27 @@ test("normaliza nomes sem remover acentos nem alterar partículas", () => {
   );
   assert.equal(normalizePersonName("ana d'ávila"), "Ana D'Ávila");
   assert.equal(normalizePersonName("JOÃO DOS SANTOS"), "João dos Santos");
+});
+
+test("DDD padrão para celular, fixo e telefone vazio", () => {
+  assert.deepEqual(splitClientPhone("99999-1234"), {phoneDdd: "094", phone: "99999-1234"});
+  assert.deepEqual(splitClientPhone("33334444"), {phoneDdd: "094", phone: "3333-4444"});
+  assert.deepEqual(splitClientPhone(""), {phoneDdd: DEFAULT_CLIENT_DDD, phone: ""});
+  assert.equal(composeClientPhone("094", ""), "");
+  assert.equal(composeClientPhone("094", "99999-1234"), "(94) 99999-1234");
+  assert.equal(composeClientPhone("094", "3333-4444"), "(94) 3333-4444");
+});
+
+test("mantém DDD explícito e aceita correção e colagem do número completo", () => {
+  for (const input of ["(11) 99999-1234", "011999991234", "+55 11 99999-1234"]) {
+    assert.deepEqual(splitClientPhone(input), {phoneDdd: "011", phone: "99999-1234"});
+  }
+  assert.equal(composeClientPhone("11", "99999-1234"), "(11) 99999-1234");
+  assert.equal(formatClientDdd("11"), "011");
+  assert.equal(formatClientDdd("094"), "094");
+  assert.equal(formatClientDdd("0"), "0");
+  assert.equal(formatLocalPhone("999991234"), "99999-1234");
+  assert.equal(composeClientPhone("0", "99999-1234"), null);
+  assert.equal(composeClientPhone("094", "9999"), null);
+  assert.deepEqual(splitClientPhone("123"), {phoneDdd:"094",phone:"123"});
 });

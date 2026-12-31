@@ -962,3 +962,18 @@
   .cl-duplicate-match { flex-wrap: wrap; align-items: stretch; }
   .cl-duplicate-match > div, .cl-duplicate-match > button { width: 100%; }
 }
+
+/* DDD separado para editar somente quando necessário, sem reduzir o campo do número. */
+.cl-phone-fields {
+  display: grid;
+  grid-template-columns: minmax(70px, 92px) minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.cl-phone-fields label,
+.cl-phone-fields input {
+  min-width: 0;
+}
+.cl-phone-fields input {
+  width: 100%;
+}
