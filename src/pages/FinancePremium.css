@@ -397,6 +397,157 @@
   color: var(--rc-red);
 }
 
+.fin-schedule-section {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid var(--rc-line);
+}
+
+.fin-schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.fin-schedule-group {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--rc-line);
+  border-radius: 13px;
+  background: #fff;
+}
+
+.fin-schedule-group h4 {
+  margin: 0;
+  color: var(--rc-navy-800);
+}
+
+.fin-schedule-group h4 span {
+  color: var(--rc-muted);
+  font-size: 12px;
+}
+
+.fin-schedule-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.fin-schedule-card {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px;
+  border: 1px solid var(--rc-line);
+  border-radius: 10px;
+  background: #fbfcfe;
+  overflow-wrap: anywhere;
+}
+
+.fin-schedule-card > strong {
+  color: var(--rc-ink);
+}
+
+.fin-schedule-card > span,
+.fin-schedule-card > p {
+  margin: 0;
+  color: var(--rc-muted);
+  font-size: 12px;
+}
+
+.fin-schedule-card > b {
+  color: var(--rc-navy-800);
+  font-size: 13px;
+}
+
+.fin-schedule-overdue {
+  border-color: #f3c9c9;
+}
+
+.fin-schedule-overdue h4,
+.fin-schedule-overdue .fin-schedule-card > b {
+  color: var(--rc-red);
+}
+
+.fin-agreed-date {
+  margin: 0;
+  color: var(--rc-green);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.fin-agreed-note {
+  color: var(--rc-muted);
+  font-size: 12px;
+}
+
+.fin-schedule-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.fin-schedule-actions button,
+.fin-schedule-trigger {
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--rc-navy-800);
+  border-radius: 8px;
+  background: var(--rc-navy-800);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fin-schedule-actions .fin-schedule-cancel {
+  border-color: var(--rc-line);
+  background: #fff;
+  color: var(--rc-muted);
+}
+
+.fin-schedule-actions button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.fin-schedule-form {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--rc-line);
+  border-radius: 10px;
+  background: #f8f9fc;
+}
+
+.fin-schedule-form label {
+  display: grid;
+  gap: 5px;
+  color: var(--rc-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.fin-schedule-form input,
+.fin-schedule-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--rc-line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--rc-ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.fin-schedule-form textarea {
+  resize: vertical;
+}
+
 /* Seções de fornecedores, cheques, despesas e devedores */
 
 .fin .payables-section,
@@ -424,6 +575,7 @@
 @media (max-width: 760px) {
   .app-main .fin .fin-cards { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
   .fin-due-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fin-schedule-grid { grid-template-columns: 1fr; }
   .fin-card,
   .fin-card-key { grid-column: span 1; padding: 13px !important; }
   .fin-card strong,
@@ -438,4 +590,7 @@
 @media (max-width: 420px) {
   .fin-due-grid { grid-template-columns: 1fr; }
   .fin-city-sale { display: grid; }
+  .fin-schedule-actions { align-items: stretch; }
+  .fin-schedule-actions button,
+  .fin-schedule-trigger { flex: 1 1 100%; }
 }

@@ -1,6 +1,5 @@
 import { forwardRef } from 'react';
-import { getRecordTripId, getTripOptionLabel } from '../../domain/tripIdentity.js';
-import { buildPersonReceiptRows, saleItemLabel } from '../../domain/salePeople.js';
+import { buildReceiptModel, formatReceiptCurrency } from './receiptModel.js';
 import './ReceiptTemplate.css';
 
 const SINGLE_PAGE_ROWS = 9;
@@ -25,95 +24,6 @@ function paginateRows(rows) {
   return pages;
 }
 
-const formatCurrency = (value) => {
-  const number = Number(value || 0);
-
-  return number.toLocaleString('pt-BR', {
-    style: 'currency',
-    currency: 'BRL',
-  });
-};
-
-const formatDate = (value, includeTime = false) => {
-  if (!value) return 'Não informada';
-
-  let date;
-
-  if (value?.toDate) {
-    date = value.toDate();
-  } else if (value?.seconds) {
-    date = new Date(value.seconds * 1000);
-  } else {
-    date = new Date(value);
-  }
-
-  if (Number.isNaN(date.getTime())) {
-    return String(value);
-  }
-
-  return date.toLocaleString('pt-BR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    ...(includeTime
-      ? {
-          hour: '2-digit',
-          minute: '2-digit',
-        }
-      : {}),
-  });
-};
-
-const getStatus = (total, received, originalStatus) => {
-  if (originalStatus) {
-    const normalizedStatus = String(originalStatus).toLowerCase();
-
-    if (normalizedStatus === 'pago' || normalizedStatus === 'paid') {
-      return 'PAGO';
-    }
-
-    if (
-      normalizedStatus === 'parcial' ||
-      normalizedStatus === 'partial'
-    ) {
-      return 'PARCIAL';
-    }
-
-    if (
-      normalizedStatus === 'pendente' ||
-      normalizedStatus === 'pending'
-    ) {
-      return 'PENDENTE';
-    }
-  }
-
-  if (received >= total && total > 0) return 'PAGO';
-  if (received > 0 && received < total) return 'PARCIAL';
-
-  return 'PENDENTE';
-};
-
-const getPaymentMethod = (method) => {
-  const methods = {
-    cash: 'Dinheiro',
-    dinheiro: 'Dinheiro',
-    pix: 'Pix',
-    card: 'Cartão',
-    cartão: 'Cartão',
-    cartao: 'Cartão',
-    credit: 'Cartão de crédito',
-    debit: 'Cartão de débito',
-    prazo: 'A prazo',
-    'a prazo': 'A prazo',
-    vista: 'À vista',
-    'à vista': 'À vista',
-  };
-
-  if (!method) return 'A definir';
-
-  return methods[String(method).toLowerCase()] || method;
-};
-
 const ReceiptTemplate = forwardRef(function ReceiptTemplate(
   {
     sale = {},
@@ -124,120 +34,19 @@ const ReceiptTemplate = forwardRef(function ReceiptTemplate(
   },
   ref
 ) {
-  const items =
-    sale.items ||
-    sale.products ||
-    sale.saleItems ||
-    sale.produtos ||
-    [];
-
-  const clientName =
-    sale.clientName ||
-    sale.customerName ||
-    sale.clienteNome ||
-    sale.client?.name ||
-    sale.customer?.name ||
-    sale.cliente?.nome ||
-    'Cliente não informado';
-
-  const dueDate =
-    sale.dueDate ||
-    sale.paymentDueDate ||
-    sale.collectionDate ||
-    sale.dataCobranca ||
-    sale.dataVencimento;
-
-  const paymentMethod =
-    sale.paymentMethod ||
-    sale.method ||
-    sale.formaPagamento ||
-    sale.paymentType;
-
-  const calculatedTotal = items.reduce((sum, item) => {
-    const quantity = Number(
-      item.quantity || item.qty || item.quantidade || 1
-    );
-
-    const price = Number(
-      item.price ??
-        item.unitPrice ??
-        item.salePrice ??
-        item.preco ??
-        item.valor ??
-        0
-    );
-
-    return sum + quantity * price;
-  }, 0);
-
-  const total = Number(
-    sale.total ||
-      sale.totalValue ||
-      sale.amount ||
-      sale.valorTotal ||
-      calculatedTotal
-  );
-
-  const received = Number(
-    sale.amountPaid ||
-      sale.received ||
-      sale.paidAmount ||
-      sale.valorRecebido ||
-      0
-  );
-
-  const pending = Math.max(total - received, 0);
-
-  const status = getStatus(
+  const {
+    clientName,
+    dueDateText,
+    paymentMethodText,
+    tripLabel,
+    status,
+    receiptCode,
+    rows,
     total,
     received,
-    sale.status || sale.situacao
-  );
-
-const savedNumber =
-  receiptNumber ||
-  sale.receiptNumber ||
-  sale.number ||
-  sale.numeroRecibo ||
-  sale.id;
-
-const number = String(savedNumber || "")
-  .replace(/[^a-z\d]/gi, "")
-  .slice(-6);
-
-  const rows = buildPersonReceiptRows(items.map((item, index) => {
-    const quantity = Number(item.quantity || item.qty || item.quantidade || 1);
-
-    const unitPrice = Number(
-      item.price ??
-        item.unitPrice ??
-        item.salePrice ??
-        item.preco ??
-        item.valor ??
-        0
-    );
-
-    const subtotal = Number(
-      item.subtotal ?? item.total ?? item.valorTotal ?? quantity * unitPrice
-    );
-
-    const name =
-      item.name ||
-      item.productName ||
-      item.description ||
-      item.nome ||
-      item.produto ||
-      'Produto';
-
-    return { key: `${item.id || name}-${index}`, quantity, unitPrice, subtotal,
-      name: saleItemLabel({ ...item, name }), personId: item.personId };
-  }), sale);
-
+    pending,
+  } = buildReceiptModel({ sale, tripOptions, receiptNumber });
   const pages = layout === 'continuous' ? [{ rows, closing: true }] : paginateRows(rows);
-  const receiptCode = /^\d+$/.test(number)
-    ? number.padStart(6, '0')
-    : number.toUpperCase() || 'Não informado';
-  const tripLabel = [getRecordTripId(sale) ? getTripOptionLabel(sale, tripOptions) : '', sale.tripCity].filter(Boolean).join(' • ');
 
   return (
     <div className="rcp-wrapper">
@@ -282,12 +91,12 @@ const number = String(savedNumber || "")
 
                     <div className="rcp-info-cell">
                       <span>Cobrança prevista</span>
-                      <strong>{dueDate ? formatDate(dueDate) : 'Não informada'}</strong>
+                      <strong>{dueDateText}</strong>
                     </div>
 
                     <div className="rcp-info-cell">
                       <span>Pagamento</span>
-                      <strong>{getPaymentMethod(paymentMethod)}</strong>
+                      <strong>{paymentMethodText}</strong>
                     </div>
 
                     {tripLabel && (
@@ -329,12 +138,12 @@ const number = String(savedNumber || "")
                         <tr key={row.key}>
                           {row.type === 'person' ? <td colSpan={4}><strong>{row.name}{row.relationship ? ` · ${row.relationship}` : ''}</strong></td>
                             : row.type === 'subtotal' ? <>
-                              <td colSpan={3}><strong>Subtotal · {row.name}</strong></td><td><strong>{formatCurrency(row.subtotal)}</strong></td>
+                              <td colSpan={3}><strong>Subtotal · {row.name}</strong></td><td><strong>{formatReceiptCurrency(row.subtotal)}</strong></td>
                             </> : <>
                               <td>{row.name}</td>
                               <td>{row.quantity}</td>
-                              <td>{formatCurrency(row.unitPrice)}</td>
-                              <td>{formatCurrency(row.subtotal)}</td>
+                              <td>{formatReceiptCurrency(row.unitPrice)}</td>
+                              <td>{formatReceiptCurrency(row.subtotal)}</td>
                             </>}
                         </tr>
                       ))
@@ -342,8 +151,8 @@ const number = String(savedNumber || "")
                       <tr>
                         <td>Nenhum produto informado</td>
                         <td>—</td>
-                        <td>{formatCurrency(0)}</td>
-                        <td>{formatCurrency(0)}</td>
+                        <td>{formatReceiptCurrency(0)}</td>
+                        <td>{formatReceiptCurrency(0)}</td>
                       </tr>
                     )}
                   </tbody>
@@ -355,17 +164,17 @@ const number = String(savedNumber || "")
                   <div className="rcp-totals">
                     <div className="rcp-total-box">
                       <span>Total da compra</span>
-                      <strong>{formatCurrency(total)}</strong>
+                      <strong>{formatReceiptCurrency(total)}</strong>
                     </div>
 
                     <div className="rcp-total-box">
                       <span>Valor recebido</span>
-                      <strong>{formatCurrency(received)}</strong>
+                      <strong>{formatReceiptCurrency(received)}</strong>
                     </div>
 
                     <div className="rcp-total-box rcp-total-pending">
                       <span>Saldo pendente</span>
-                      <strong>{formatCurrency(pending)}</strong>
+                      <strong>{formatReceiptCurrency(pending)}</strong>
                     </div>
                   </div>
 

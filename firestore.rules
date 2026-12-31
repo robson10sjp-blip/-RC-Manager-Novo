@@ -392,6 +392,14 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      match /purchasePlans/{planId} {
+        allow read, create, update, delete: if owner(uid);
+      }
+
+      match /purchaseEntries/{entryId} {
+        allow read, create, update, delete: if owner(uid);
+      }
+
       match /trips/{tripId} {
         allow read: if owner(uid);
         allow create: if owner(uid)

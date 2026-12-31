@@ -28,3 +28,10 @@ Cache-Control = "no-cache"
 from = "/*"
 to = "/index.html"
 status = 200
+
+# Preview builds must never write to the live Firestore.
+[context.deploy-preview]
+command = "npm run build -- --mode readonly"
+
+[context.branch-deploy]
+command = "npm run build -- --mode readonly"

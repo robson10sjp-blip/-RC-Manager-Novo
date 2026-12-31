@@ -37,6 +37,20 @@ export default defineConfig(({ command, mode }) => {
         "apple-touch-icon.png",
         "icon-192.png",
         "icon-512.png",
+        "fonts/great-vibes-latin.woff2",
+        "fonts/great-vibes-latin-ext.woff2",
+        "fonts/playfair-display-latin.woff2",
+        "fonts/playfair-display-latin-ext.woff2",
+        "fonts/poppins-latin-400.woff2",
+        "fonts/poppins-latin-500.woff2",
+        "fonts/poppins-latin-600.woff2",
+        "fonts/poppins-latin-700.woff2",
+        "fonts/poppins-latin-800.woff2",
+        "fonts/poppins-latin-ext-400.woff2",
+        "fonts/poppins-latin-ext-500.woff2",
+        "fonts/poppins-latin-ext-600.woff2",
+        "fonts/poppins-latin-ext-700.woff2",
+        "fonts/poppins-latin-ext-800.woff2",
       ],
 
       manifest: {
@@ -79,18 +93,6 @@ export default defineConfig(({ command, mode }) => {
         clientsClaim: true,
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
 
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/firestore\.googleapis\.com\/.*/i,
-
-            handler: "NetworkFirst",
-
-            options: {
-              cacheName: "firebase-firestore",
-              networkTimeoutSeconds: 10,
-            },
-          },
-        ],
       },
     }),
   ],
