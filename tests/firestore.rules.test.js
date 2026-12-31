@@ -1301,3 +1301,23 @@ test("raffle: atomic issuance, retry, city separation, immutable ticket and lock
   await assertSucceeds(commitOfflineSale({db,entry:after,raffleEnabled:true}));
   assert.equal((await getDoc(doc(db,"users",USER_A,"sales",after.id))).data().raffleNumber,undefined);
 });
+
+test("metas por viagem são persistentes, independentes e privadas", async () => {
+  const db = testEnv.authenticatedContext(USER_A).firestore();
+  const other = testEnv.authenticatedContext(USER_B).firestore();
+  const goal = (year, trip, value) => ({ tripYear: year, tripNumber: trip, value, updatedAt: serverTimestamp() });
+  const goalRef = (db, id) => doc(db, "users", USER_A, "salesGoals", id);
+  await assertSucceeds(setDoc(goalRef(db, "trip-2026-4"), goal(2026, 4, 130000)));
+  await assertSucceeds(setDoc(goalRef(db, "trip-2027-1"), goal(2027, 1, 150000)));
+  const reopened = testEnv.authenticatedContext(USER_A).firestore();
+  assert.equal((await assertSucceeds(getDoc(goalRef(reopened, "trip-2027-1")))).data().value, 150000);
+  assert.equal((await assertSucceeds(getDoc(goalRef(reopened, "trip-2026-4")))).data().value, 130000);
+  await assertSucceeds(getDocs(collection(reopened, "users", USER_A, "salesGoals")));
+  await assertSucceeds(setDoc(goalRef(db, "trip-2027-1"), goal(2027, 1, 160000), { merge: true }));
+  assert.equal((await getDoc(goalRef(reopened, "trip-2026-4"))).data().value, 130000);
+  await assertFails(getDoc(goalRef(other, "trip-2027-1")));
+  await assertFails(setDoc(goalRef(other, "trip-2027-1"), goal(2027, 1, 1)));
+  await assertFails(setDoc(goalRef(db, "trip-2027-2"), goal(2027, 2, -1)));
+  await assertFails(setDoc(goalRef(db, "trip-2027-2"), goal(2027, 1, 10)));
+  await assertFails(deleteDoc(goalRef(db, "trip-2027-1")));
+});

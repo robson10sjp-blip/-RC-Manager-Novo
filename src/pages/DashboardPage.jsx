@@ -4,7 +4,8 @@ import PageHeader from "../components/PageHeader.jsx";
 import FinancialValue from "../components/FinancialValue.jsx";
 import { useFinancialPrivacy } from "../context/financialPrivacy.js";
 import { onAuthStateChanged } from "firebase/auth";
-import { collection, doc, onSnapshot, setDoc } from "firebase/firestore";
+import { collection, doc, onSnapshot, serverTimestamp, setDoc } from "firebase/firestore";
+import { isFirestoreReadOnly } from "../firebase/writePolicy.js";
 
 import { auth, db } from "../firebase/config";
 import {
@@ -51,6 +52,10 @@ import "./DashboardPremium.css";
 import { useOfflineSales } from "../context/offlineSales.js";
 import {
   calculateSalesGoal,
+  currentGoalPeriod,
+  goalPeriodPreferenceKey,
+  restoreGoalPeriod,
+  parseSalesGoal,
   getSalesGoalKey,
   mergeConfirmedAndPendingSales,
 } from "../domain/salesGoal.js";
@@ -67,9 +72,13 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [userId, setUserId] = useState("");
   const [salesGoals, setSalesGoals] = useState({});
-  const [goalYear, setGoalYear] = useState(2026);
-  const [goalTrip, setGoalTrip] = useState(4);
-  const [goalDraft, setGoalDraft] = useState("130.000,00");
+  const [goalPeriod, setGoalPeriod] = useState(currentGoalPeriod);
+  const { year: goalYear, trip: goalTrip } = goalPeriod;
+  const [goalDraft, setGoalDraft] = useState(null);
+  const [goalsLoading, setGoalsLoading] = useState(true);
+  const [goalPendingKeys, setGoalPendingKeys] = useState([]);
+  const [goalsError, setGoalsError] = useState("");
+  const readOnly = isFirestoreReadOnly();
   const [goalSaving, setGoalSaving] = useState(false);
   const [goalNotice, setGoalNotice] = useState("");
   const offlineSales = useOfflineSales();
@@ -99,6 +108,19 @@ export default function DashboardPage() {
       if (unsubscribeSalesGoals) unsubscribeSalesGoals();
       setUserId(user?.uid || "");
       setSalesGoals({});
+      setGoalsLoading(Boolean(user));
+      setGoalPendingKeys([]);
+      setGoalsError("");
+      setGoalDraft(null);
+      setGoalNotice("");
+      const currentPeriod = currentGoalPeriod();
+      let restored = currentPeriod;
+      if (user) {
+        try {
+          restored = restoreGoalPeriod(localStorage.getItem(goalPeriodPreferenceKey(user.uid, currentPeriod)), currentPeriod);
+        } catch { /* Preference is optional; goals are stored in Firestore. */ }
+      }
+      setGoalPeriod(restored);
       setClients([]);
       setProducts([]);
       setSales([]);
@@ -245,6 +267,7 @@ export default function DashboardPage() {
       );
       unsubscribeSalesGoals = onSnapshot(
         collection(db, "users", user.uid, "salesGoals"),
+        { includeMetadataChanges: true },
         (snapshot) => {
           if (generation !== authGeneration) return;
           const goals = {};
@@ -252,22 +275,16 @@ export default function DashboardPage() {
             goals[goalDocument.id] = Number(goalDocument.data().value || 0);
           });
           setSalesGoals(goals);
+          setGoalPendingKeys(snapshot.docs.filter((entry) => entry.metadata.hasPendingWrites).map((entry) => entry.id));
 
-          const defaultKey = "trip-2026-4";
-          if (!snapshot.docs.some((goalDocument) => goalDocument.id === defaultKey)) {
-            setDoc(doc(db, "users", user.uid, "salesGoals", defaultKey), {
-              value: 130000,
-              tripYear: 2026,
-              tripNumber: 4,
-              updatedAt: new Date(),
-            }, { merge: true }).catch((error) => {
-              console.error("Erro ao salvar meta inicial:", error);
-            });
-          }
+          setGoalsLoading(false);
+          setGoalsError("");
         },
         (error) => {
           if (generation !== authGeneration) return;
           console.error("Erro ao carregar metas de vendas:", error);
+          setGoalsLoading(false);
+          setGoalsError("Não foi possível consultar suas metas. Verifique a conexão e reabra o painel.");
         }
       );
     });
@@ -316,7 +333,11 @@ export default function DashboardPage() {
     [payables, tripScope.filterOptions, tripFilter]
   );
   const goalKey = getSalesGoalKey(goalYear, goalTrip);
-  const goalValue = salesGoals[goalKey] ?? (goalKey === "trip-2026-4" ? 130000 : 0);
+  const goalPending = goalPendingKeys.includes(goalKey);
+  const goalSaved = Object.hasOwn(salesGoals, goalKey);
+  // Preserve the previously displayed legacy target, but never write it automatically.
+  const legacyGoal = !goalSaved && goalKey === "trip-2026-4";
+  const goalValue = salesGoals[goalKey] ?? (legacyGoal ? 130000 : 0);
   const goalSales = useMemo(() => {
     const allSales = mergeConfirmedAndPendingSales(sales, pendingSales);
     return filterRecordsByTrip(
@@ -330,8 +351,8 @@ export default function DashboardPage() {
     [goalSales, goalValue]
   );
   const goalYears = useMemo(
-    () => [...new Set([2026, ...tripScope.years])].sort((first, second) => second - first),
-    [tripScope.years]
+    () => [...new Set([2026, goalYear, ...tripScope.years, ...Object.keys(salesGoals).map((id) => Number(id.match(/^trip-(\d{4})-[1-4]$/)?.[1])).filter(Boolean)])].sort((first, second) => second - first),
+    [goalYear, salesGoals, tripScope.years]
   );
 
   function formatGoalDraft(value) {
@@ -344,27 +365,26 @@ export default function DashboardPage() {
   }
 
   function selectGoalPeriod(year, trip) {
-    setGoalYear(year);
-    setGoalTrip(trip);
-    const key = getSalesGoalKey(year, trip);
-    setGoalDraft(formatGoalDraft(
-      salesGoals[key] ?? (key === "trip-2026-4" ? 130000 : 0)
-    ));
+    const next = { year, trip };
+    setGoalPeriod(next);
+    setGoalDraft(null);
+    setGoalNotice("");
+    if (userId) {
+      try {
+        localStorage.setItem(goalPeriodPreferenceKey(userId, currentGoalPeriod()), JSON.stringify(next));
+      } catch { /* The view preference is optional. */ }
+    }
   }
 
   async function saveSalesGoal(event) {
     event.preventDefault();
-    if (!userId) {
-      setGoalNotice("Entre novamente para salvar a meta.");
+    if (!userId || readOnly || goalsLoading || goalsError || !navigator.onLine) {
+      setGoalNotice("Conecte-se à internet e abra o sistema oficial para salvar a meta.");
       return;
     }
-    const normalized = goalDraft
-      .replace(/\s/g, "")
-      .replace(/\./g, "")
-      .replace(",", ".");
-    const value = Number(normalized);
-    if (!Number.isFinite(value) || value < 0) {
-      setGoalNotice("Informe um valor válido para a meta.");
+    const value = parseSalesGoal(goalDraft ?? formatGoalDraft(goalValue));
+    if (value === null) {
+      setGoalNotice("Informe uma meta positiva válida, por exemplo 150.000,00.");
       return;
     }
 
@@ -375,13 +395,15 @@ export default function DashboardPage() {
         value,
         tripYear: goalYear,
         tripNumber: goalTrip,
-        updatedAt: new Date(),
+        updatedAt: serverTimestamp(),
       }, { merge: true });
+      if (auth.currentUser?.uid !== userId) return;
       setSalesGoals((current) => ({ ...current, [goalKey]: value }));
-      setGoalNotice("Meta salva.");
+      setGoalDraft(null);
+      setGoalNotice("Meta salva na nuvem para esta viagem.");
     } catch (error) {
       console.error("Erro ao salvar meta de vendas:", error);
-      setGoalNotice("Não foi possível salvar agora. Tente novamente.");
+      setGoalNotice("Não foi possível salvar a meta. Tente novamente com internet.");
     } finally {
       setGoalSaving(false);
     }
@@ -658,6 +680,7 @@ export default function DashboardPage() {
                     <select
                       aria-label="Ano da meta de vendas"
                       value={goalYear}
+                      disabled={goalSaving}
                       onChange={(event) => selectGoalPeriod(Number(event.target.value), goalTrip)}
                     >
                       {goalYears.map((year) => (
@@ -670,6 +693,7 @@ export default function DashboardPage() {
                     <select
                       aria-label="Viagem da meta de vendas"
                       value={goalTrip}
+                      disabled={goalSaving}
                       onChange={(event) => selectGoalPeriod(goalYear, Number(event.target.value))}
                     >
                       {[1, 2, 3, 4].map((number) => (
@@ -682,11 +706,13 @@ export default function DashboardPage() {
                     <input
                       aria-label="Valor da meta de vendas"
                       inputMode="decimal"
-                      value={goalDraft}
-                      onChange={(event) => setGoalDraft(event.target.value)}
+                      value={goalDraft ?? formatGoalDraft(goalValue)}
+                      placeholder="Ex.: 150.000,00"
+                      disabled={goalSaving || goalsLoading || readOnly || Boolean(goalsError)}
+                      onChange={(event) => { setGoalDraft(event.target.value); setGoalNotice(""); }}
                     />
                   </label>
-                  <button type="submit" disabled={goalSaving}>
+                  <button type="submit" disabled={goalSaving || goalsLoading || readOnly || Boolean(goalsError)}>
                     {goalSaving ? "Salvando..." : "Salvar meta"}
                   </button>
                 </form>
@@ -729,7 +755,13 @@ export default function DashboardPage() {
                   style={{ width: `${Math.min(goalResult.percentage, 100)}%` }}
                 />
               </div>
-              {goalResult.achieved ? (
+              {goalsLoading ? (
+                <p className="dash-sales-goal-status" role="status">Carregando meta salva...</p>
+              ) : goalsError ? (
+                <p className="dash-sales-goal-status" role="alert">{goalsError}</p>
+              ) : !goalSaved && !legacyGoal ? (
+                <p className="dash-sales-goal-status">Defina a meta desta viagem e toque em Salvar meta.</p>
+              ) : goalResult.achieved ? (
                 <p className="dash-sales-goal-status dash-sales-goal-status-achieved">
                   Meta atingida · excedente de <FinancialValue>{formatCurrency(goalResult.exceeded)}</FinancialValue>
                 </p>
@@ -743,6 +775,8 @@ export default function DashboardPage() {
                   {pendingSales.length} venda(s) aguardando sincronização está(ão) incluída(s) sem repetir vendas já confirmadas.
                 </p>
               )}
+              {!goalsLoading && !goalsError && legacyGoal && <p className="dash-sales-goal-status">Meta anterior pré-definida. Salve para registrar na nuvem.</p>}
+              {!goalsLoading && !goalsError && goalSaved && <p className="dash-sales-goal-status">{goalPending ? "Meta aguardando sincronização." : "Meta registrada para esta viagem."}</p>}
               {goalNotice && <p className="dash-sales-goal-status" role="status">{goalNotice}</p>}
             </section>
 
