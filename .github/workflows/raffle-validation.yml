@@ -2,8 +2,6 @@ name: Validar sorteios RC
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [feature/sorteios-rc]
 permissions:
   contents: read
 jobs:
