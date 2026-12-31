@@ -1390,6 +1390,9 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
           </div>
         </section>
       )}
+      {photoMode && !editingId && !photoReading && !waitingForClientCheck && form.name.trim() && duplicateMatches.length === 0 && (
+        <p className="cl-photo-success" role="status">✓ Nenhum cadastro semelhante encontrado. Confira os dados e salve.</p>
+      )}
       {photoMode && (
         <div className="cl-photo-box">
           {photoSaved && <p role="status" className="cl-photo-success">✓ {photoSaved} cadastrado e salvo na nuvem.</p>}
