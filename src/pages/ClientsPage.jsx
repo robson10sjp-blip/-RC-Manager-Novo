@@ -61,6 +61,7 @@ import {
 import { isFirestoreReadOnly } from "../firebase/writePolicy";
 import {
   LuBanknote,
+  LuCamera,
   LuChevronDown,
   LuHistory,
   LuMapPin,
@@ -91,6 +92,8 @@ import useClientTrips from "../hooks/useClientTrips.js";
 import { getSaleDate } from "../domain/saleTrip.js";
 import { buildTripOptions, filterRecordsByTrip, getRecordTripId, getTripOptionLabel } from "../domain/tripIdentity.js";
 import { findClientTripVisit } from "../domain/clientRecords.js";
+import { photoFieldsToForm, findPhotoDuplicates } from "../domain/clientPhoto.js";
+import { prepareClientPhoto, readClientPhoto } from "../services/clientPhoto.js";
 import "./ClientsPremium.css";
 
 const emptyForm = {
@@ -147,6 +150,16 @@ export default function ClientsPage() {
   const navigate = useNavigate();
   const [loadingClients, setLoadingClients] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [photoMode, setPhotoMode] = useState(false);
+  const [photoReading, setPhotoReading] = useState(false);
+  const [photoPreview, setPhotoPreview] = useState("");
+  const [photoWarnings, setPhotoWarnings] = useState([]);
+  const [photoError, setPhotoError] = useState("");
+  const [photoSaved, setPhotoSaved] = useState("");
+  const photoInput = useRef(null);
+  const photoRequest = useRef(null);
+  const saveClientLock = useRef(false);
+  useEffect(() => () => photoRequest.current?.abort(), []);
   const [receivingClientId, setReceivingClientId] = useState(null);
   const receivingClientLock = useRef(false);
 
@@ -806,7 +819,53 @@ export default function ClientsPage() {
     }
   }
 
+  function resetPhoto() {
+    photoRequest.current?.abort();
+    photoRequest.current = null;
+    setPhotoMode(false);
+    setPhotoReading(false);
+    setPhotoPreview("");
+    setPhotoWarnings([]);
+    setPhotoError("");
+    setPhotoSaved("");
+  }
+
+  function chooseClientPhoto() {
+    if (saving || photoReading || isFirestoreReadOnly() || !auth.currentUser) return;
+    photoInput.current?.click();
+  }
+
+  async function handleClientPhoto(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    const owner = auth.currentUser;
+    if (!file || !owner || saving || isFirestoreReadOnly() || photoRequest.current) return;
+    openNewClientForm();
+    setPhotoMode(true);
+    setPhotoReading(true);
+    const controller = new AbortController();
+    photoRequest.current = controller;
+    try {
+      const image = await prepareClientPhoto(file);
+      if (controller.signal.aborted) return;
+      setPhotoPreview(image);
+      const fields = await readClientPhoto(owner, image, controller.signal);
+      if (controller.signal.aborted || auth.currentUser?.uid !== owner.uid) return;
+      const result = photoFieldsToForm(fields);
+      setForm(result.form);
+      setPhotoWarnings(result.warnings);
+    } catch (error) {
+      if (!controller.signal.aborted) setPhotoError(error.message || "Não consegui ler a ficha. Preencha manualmente ou tire outra foto.");
+    } finally {
+      if (photoRequest.current === controller) {
+        photoRequest.current = null;
+        setPhotoReading(false);
+      }
+    }
+  }
+
   function openNewClientForm() {
+    resetPhoto();
     setEditingId(null);
     setForm(emptyForm);
     setShowForm(true);
@@ -844,6 +903,7 @@ export default function ClientsPage() {
   }
 
   function clearForm() {
+    resetPhoto();
     setForm(emptyForm);
     setEditingId(null);
     setShowForm(false);
@@ -1026,6 +1086,7 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
 }
   async function handleSubmit(event) {
     event.preventDefault();
+    if (saving || photoReading || saveClientLock.current || isFirestoreReadOnly()) return;
 
 
     const user = auth.currentUser;
@@ -1066,6 +1127,12 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
       return;
     }
 
+    if (photoMode && !editingId) {
+      if (loadingClients) { alert("Aguarde a lista de clientes carregar para conferir duplicados."); return; }
+      const duplicates = findPhotoDuplicates(form, clients);
+      if (duplicates.length && !window.confirm("Possível cadastro duplicado: " + duplicates.map(client => client.name).slice(0, 5).join(", ") + ". Deseja cadastrar outro cliente mesmo assim?")) return;
+    }
+    saveClientLock.current = true;
     try {
       setSaving(true);
 
@@ -1115,19 +1182,29 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
           createdAt: serverTimestamp(),
         });
 
-        alert("Cliente cadastrado e salvo na nuvem!");
+        if (photoMode) {
+          setPhotoSaved(clientData.name);
+          setForm(emptyForm);
+          setPhotoPreview("");
+          setPhotoWarnings([]);
+          setPhotoError("");
+        } else {
+          alert("Cliente cadastrado e salvo na nuvem!");
+        }
       }
 
-      clearForm();
+      if (!photoMode || editingId) clearForm();
     } catch (error) {
       console.error("Erro ao salvar cliente:", error);
       alert(`Erro ao salvar cliente: ${error.message}`);
     } finally {
+      saveClientLock.current = false;
       setSaving(false);
     }
   }
 
   function handleEdit(client) {
+    resetPhoto();
     setEditingId(client.id);
     setShowForm(true);
     sections.select("form", { reset: true });
@@ -1250,6 +1327,19 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
         </button>
       </div>
 
+      {photoMode && (
+        <div className="cl-photo-box">
+          {photoSaved && <p role="status" className="cl-photo-success">✓ {photoSaved} cadastrado e salvo na nuvem.</p>}
+          {photoPreview && <img src={photoPreview} alt="Foto da ficha para conferência" className="cl-photo-preview" />}
+          {photoReading ? <p role="status">Lendo a ficha… aguarde.</p> : <>
+            {!photoSaved && !photoError && <p>Confira os dados da ficha e toque em Salvar cliente.</p>}
+            {photoWarnings.length > 0 && <p className="cl-photo-warning" role="status">{photoWarnings.join(" ")}</p>}
+            {photoError && <p className="cl-photo-warning" role="alert">{photoError}</p>}
+            <button type="button" className="cl-btn cl-btn-soft" onClick={chooseClientPhoto} disabled={saving}><LuCamera aria-hidden="true" /> {photoSaved ? "Fotografar próximo cliente" : "Tirar outra foto"}</button>
+          </>}
+        </div>
+      )}
+      <fieldset className="cl-photo-fieldset" disabled={photoReading}>
       <div className="cl-form-grid">
         <label className="cl-wide">
           Nome completo
@@ -1403,22 +1493,24 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
         </label>
       </div>
 
+      </fieldset>
       <button
         type="submit"
-        disabled={saving}
+        disabled={saving || photoReading || (photoMode && isFirestoreReadOnly())}
         className="cl-btn cl-btn-primary cl-submit"
       >
         {saving
           ? "Salvando..."
           : editingId
             ? "Salvar alterações"
-            : "Cadastrar cliente"}
+            : photoMode ? "Salvar cliente" : "Cadastrar cliente"}
       </button>
     </form>
   );
 
   return (
     <div className="cl">
+      <input ref={photoInput} type="file" accept="image/*" capture="environment" hidden onChange={handleClientPhoto} aria-label="Fotografar ficha de cliente" />
       <PageHeader
         icon={LuUsers}
         title="Clientes"
@@ -1430,6 +1522,9 @@ Saldo restante: ${formatCurrency(payment.remainingBalance)}`;
           onClick={openNewClientForm}
         >
           <LuPlus aria-hidden="true" /> Novo cliente
+        </button>
+        <button type="button" className="cl-btn cl-btn-gold cl-new" disabled={saving || photoReading || isFirestoreReadOnly()} onClick={chooseClientPhoto} title={isFirestoreReadOnly() ? "Leitura disponível na versão de produção" : "Fotografe uma ficha; a IA preenche os dados para você conferir"}>
+          <LuCamera aria-hidden="true" /> Cliente por foto
         </button>
       </PageHeader>
 
